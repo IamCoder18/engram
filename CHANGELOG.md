@@ -37,6 +37,20 @@ whether the recording is actually complete: `unfinalized` (no
 `--strict` turns an incomplete capture into exit code 3. `engram export
 --format json` carries the same verdict in a `capture` object.
 
+**Charts in the terminal and the browser.** `engram chart <file...>` draws
+ASCII line charts (per-column min/max envelope) for one or more topics;
+given several files, the same topic from each file overlays on one axis, with
+`--mode overlay|files|panels`, `--normalize`, `--align init|start`, and
+`--width`/`--height` controls. Boolean topics plot as 0/1 and non-numeric
+topics as a publish-rate sparkline. `inspect` now accepts several files and
+gains `--spark` sparklines. `engram serve <file...>` serves a
+dependency-free web UI (`--addr`, default `127.0.0.1:8080`) for inspecting one
+or many recordings at once: per-file/per-topic selection, stacked or overlaid
+canvas charts, line/step/points/area rendering, normalization and fixed-Y
+options, drag-zoom with lifecycle markers, a synced crosshair, timeline
+alignment, min/max/LTTB/mean downsampling, themes, per-series statistics
+with CSV export, and PNG export.
+
 ### Changed
 
 - `TopicInfo` gained `isDeclared()`, distinguishing a topic whose declaration the

@@ -413,17 +413,41 @@ Then, with `engram` on your `PATH`:
 engram inspect match.engram                    # summary, completeness, topics, rates
 engram inspect match.engram --strict           # exit 3 if anything is missing
 engram inspect match.engram --expect-topic sensor/odom-left
-engram topics  match.engram                    # every topic with its type
+engram inspect auto.engram teleop.engram --spark   # several files, plus a sparkline per topic
+engram topics  match.engram                    # every topic with its declared type
 engram query   match.engram --topic drive/power
 engram query   match.engram --topic drive/power --from 0 --to 5000000
 engram export  match.engram --format json --out match.json
 engram export  match.engram --topic drive/power --format csv --out power.csv
 engram play    match.engram --topic drive/power --speed 2.0
+engram chart   match.engram --topic drive/power                 # ASCII chart
+engram chart   auto.engram teleop.engram --topic drive/power    # same topic, both files, one axis
+engram serve   auto.engram teleop.engram                        # web UI at http://127.0.0.1:8080/
 ```
 
 Times are microseconds since the recording started. `play` streams a topic to
 stdout at real-time speed (or faster with `--speed`), which is useful for
 eyeballing a run alongside a video.
+
+`chart` draws ASCII line charts. `--topic` is repeatable (comma-separated
+lists work too); with several files, the same topic from each file overlays
+on one axis, unless `--mode files` (one chart per file) or `--mode panels`
+(one chart per file-and-topic) is given. `--normalize` scales each series to
+its own min..max, `--align init|start` shifts each file onto a common
+lifecycle-relative timeline, and `--width`/`--height` size the plot (width
+defaults to `$COLUMNS` or 110). Boolean topics plot as 0/1; a topic with no
+numeric values is summarized as a publish-rate sparkline with its last value.
+
+`serve` starts a web UI for one or several recordings (`--addr host:port`,
+default `127.0.0.1:8080`). It offers per-file and per-topic selection,
+stacked or overlaid canvas charts (by series, by topic across files, or by
+file), line/step/points/area rendering, per-series normalization or a fixed
+Y range, drag-to-zoom on a shared time window with INIT/START/STOP markers,
+a synced crosshair readout, INIT/START timeline alignment, min/max, LTTB or
+mean downsampling, dark/light themes, per-series statistics with CSV export
+over the visible window, and PNG export per panel. The page and data are
+served by the binary itself; there is no authentication, so keep the default
+loopback bind unless the network is trusted.
 
 Exit codes: `0` success, `1` unreadable file, `2` bad usage, `3` — from
 `inspect --strict` only — the file was read but the recording is incomplete.

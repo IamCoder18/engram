@@ -12,14 +12,17 @@ import (
 	"math"
 	"os"
 	"os/signal"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
 	"time"
 
+	"github.com/IamCoder18/engram/engram-cli/internal/chart"
 	"github.com/IamCoder18/engram/engram-cli/internal/export"
 	"github.com/IamCoder18/engram/engram-cli/internal/javfmt"
 	"github.com/IamCoder18/engram/engram-cli/internal/recording"
+	"github.com/IamCoder18/engram/engram-cli/internal/webui"
 )
 
 const (
@@ -34,16 +37,20 @@ const usage = "engram — read and inspect Synapse recordings\n" +
 	"\n" +
 	"USAGE\n" +
 	"  engram <command> <file.engram> [options]\n" +
+	"  engram chart <file1> [file2 ...]     ASCII charts (multiple files overlay by topic)\n" +
+	"  engram serve <file1> [file2 ...]     Web UI for inspecting one or many recordings\n" +
 	"\n" +
 	"COMMANDS\n" +
-	"  inspect <file>                       Summary: OpMode, duration, topic count, per-topic rates\n" +
+	"  inspect <file> [file2 ...]           Summary per file, optionally with --spark sparklines\n" +
 	"  topics <file>                        List every topic with its type and publish count\n" +
 	"  query <file> --topic <name>          Print one topic's samples, or a time range of them\n" +
 	"  export <file> --format <fmt>         Write the recording as json, ndjson, or csv\n" +
 	"  play <file> --topic <name>           Stream a topic to stdout at (or faster than) real time\n" +
+	"  chart <file...>                      ASCII line charts; files overlay topic-by-topic\n" +
+	"  serve <file...>                      Interactive web UI (charts, compare files, zoom, export)\n" +
 	"\n" +
 	"OPTIONS\n" +
-	"  --topic <name>    Restrict to one topic\n" +
+	"  --topic <name>    Restrict to one topic (chart/serve: repeatable, comma lists ok)\n" +
 	"  --expect-topic <name>  Assert this topic is in the recording (inspect, repeatable)\n" +
 	"  --strict          inspect exits 3 if the recording is incomplete\n" +
 	"  --from <micros>   Range start, microseconds since recording start (inclusive)\n" +
@@ -51,6 +58,13 @@ const usage = "engram — read and inspect Synapse recordings\n" +
 	"  --format <fmt>    json | ndjson | csv   (export only, default json)\n" +
 	"  --out <file>      Write to a file instead of stdout\n" +
 	"  --speed <x>       Playback rate multiplier (play only, default 1.0)\n" +
+	"  --width <n>       Chart width in columns (chart, default: $COLUMNS or 110)\n" +
+	"  --height <n>      Chart height in rows (chart, default 18)\n" +
+	"  --normalize       Scale each series to its own min..max (chart)\n" +
+	"  --mode <m>        chart layout: overlay (by topic) | files | panels (default overlay)\n" +
+	"  --align <m>       chart time origin: none | init | start (default none)\n" +
+	"  --spark           Add a sparkline column (inspect)\n" +
+	"  --addr <host:port>  Listen address for serve (default 127.0.0.1:8080)\n" +
 	"  -h, --help        Show this help\n" +
 	"\n" +
 	"NOTES\n" +
@@ -65,6 +79,7 @@ const usage = "engram — read and inspect Synapse recordings\n" +
 
 var knownCommands = map[string]bool{
 	"inspect": true, "topics": true, "query": true, "export": true, "play": true,
+	"chart": true, "plot": true, "serve": true, "web": true, "ui": true,
 }
 
 const (
@@ -112,6 +127,17 @@ func runGuarded(args []string, out, err io.Writer) (int, bool) {
 		fmt.Fprintln(err, usage)
 		return ExitUsage, false
 	}
+	// chart/serve/inspect accept several files and load them themselves so
+	// one unreadable file is reported by name in context.
+	switch command {
+	case "chart", "plot":
+		return chartCmd(opts, out, err), false
+	case "serve", "web", "ui":
+		return serveCmd(opts, out, err), false
+	case "inspect":
+		return inspectMany(opts, out, err), false
+	}
+
 	path := opts.positional[0]
 
 	rec, rerr := recording.ReadFile(path)
@@ -121,8 +147,6 @@ func runGuarded(args []string, out, err io.Writer) (int, bool) {
 	}
 
 	switch command {
-	case "inspect":
-		return inspect(rec, opts, out), false
 	case "topics":
 		topics(rec, opts, out)
 		return ExitOK, false
@@ -174,6 +198,9 @@ func inspect(r *recording.Recording, opts *options, out io.Writer) int {
 			}
 			fmt.Fprintf(out, "%-32s %-24s %8d %10s %s\n",
 				t.Name, shortType(t.JavaType), t.PublishCount, javfmt.FormatF(s.AverageRateHz(), 2), rangeStr)
+			if opts.spark {
+				fmt.Fprintf(out, "    %-28s %s\n", "", sparkForTopic(r, t))
+			}
 			if t.UnrecordedCount > 0 {
 				fmt.Fprintf(out, "%-32s %d value(s) had no registered codec\n", "", t.UnrecordedCount)
 			}
@@ -380,6 +407,310 @@ func play(r *recording.Recording, opts *options, out, err io.Writer) (int, bool)
 	return ExitOK, false
 }
 
+// ---- inspect (multiple files) / chart / serve ----
+
+func loadAll(paths []string, err io.Writer) ([]*recording.Recording, int) {
+	recs := make([]*recording.Recording, 0, len(paths))
+	for _, path := range paths {
+		r, rerr := recording.ReadFile(path)
+		if rerr != nil {
+			fmt.Fprintf(err, "error: cannot read '%s': %s\n", path, rerr.Error())
+			return nil, ExitUnreadable
+		}
+		recs = append(recs, r)
+	}
+	return recs, ExitOK
+}
+
+func inspectMany(opts *options, out, err io.Writer) int {
+	recs, code := loadAll(opts.positional, err)
+	if code != ExitOK {
+		return code
+	}
+	exit := ExitOK
+	for i, r := range recs {
+		if len(recs) > 1 {
+			if i > 0 {
+				fmt.Fprintln(out)
+			}
+			fmt.Fprintf(out, "=== %s ===\n", opts.positional[i])
+		}
+		if c := inspect(r, opts, out); c != ExitOK {
+			exit = c
+		}
+	}
+	return exit
+}
+
+// sparkForTopic returns a value sparkline, or a publish-rate sparkline for
+// topics without numeric values.
+func sparkForTopic(r *recording.Recording, t recording.TopicInfo) string {
+	samples := r.SamplesByID(t.ID, fromStart, toEnd)
+	pts, times := numericPoints(samples, 0)
+	if len(pts) > 0 {
+		s := chart.Sparkline(pts, 48)
+		return s
+	}
+	for _, s := range samples {
+		times = append(times, s.TimeUs)
+	}
+	if len(times) > 0 {
+		return chart.RateSparkline(times, 48) + " (publish rate)"
+	}
+	return "(no samples)"
+}
+
+// numericPoints extracts plottable points, shifting time by shiftUs.
+// Bool topics plot as 0/1. Non-numeric samples are skipped.
+func numericPoints(samples []recording.Sample, shiftUs int64) ([]chart.Point, []int64) {
+	pts := make([]chart.Point, 0, len(samples))
+	var times []int64
+	for _, s := range samples {
+		times = append(times, s.TimeUs)
+		if v, ok := recording.AsDouble(s.Value); ok {
+			pts = append(pts, chart.Point{T: s.TimeUs - shiftUs, V: v})
+		} else if v, ok := recording.AsBoolFloat(s.Value); ok {
+			pts = append(pts, chart.Point{T: s.TimeUs - shiftUs, V: v})
+		}
+	}
+	return pts, times
+}
+
+func alignShift(r *recording.Recording, align string) int64 {
+	switch align {
+	case "init":
+		if r.InitTimeUs() >= 0 {
+			return r.InitTimeUs()
+		}
+	case "start":
+		if r.StartTimeUs() >= 0 {
+			return r.StartTimeUs()
+		}
+		if r.InitTimeUs() >= 0 {
+			return r.InitTimeUs()
+		}
+	}
+	return 0
+}
+
+func terminalWidth(def int) int {
+	if v := strings.TrimSpace(os.Getenv("COLUMNS")); v != "" {
+		if n, err := strconv.Atoi(v); err == nil && n > 0 {
+			return n
+		}
+	}
+	return def
+}
+
+func chartOptions(opts *options, title string) chart.Options {
+	w := opts.width
+	if w <= 0 {
+		w = terminalWidth(110)
+	}
+	co := chart.Options{
+		Title:     title,
+		Width:     w,
+		Height:    opts.height,
+		Normalize: opts.normalize,
+	}
+	if opts.from > fromStart {
+		co.XMin, co.XMinSet = opts.from, true
+	}
+	if opts.to != toEnd {
+		co.XMax, co.XMaxSet = opts.to, true
+	}
+	return co
+}
+
+func chartCmd(opts *options, out, err io.Writer) int {
+	mode := "overlay"
+	if opts.mode != nil {
+		mode = strings.ToLower(*opts.mode)
+	}
+	switch mode {
+	case "overlay", "files", "panels":
+	default:
+		fmt.Fprintf(err, "error: unknown --mode '%s' (expected overlay, files, or panels)\n", *opts.mode)
+		return ExitUsage
+	}
+	align := "none"
+	if opts.align != nil {
+		align = strings.ToLower(*opts.align)
+	}
+	switch align {
+	case "none", "init", "start":
+	default:
+		fmt.Fprintf(err, "error: unknown --align '%s' (expected none, init, or start)\n", *opts.align)
+		return ExitUsage
+	}
+	recs, code := loadAll(opts.positional, err)
+	if code != ExitOK {
+		return code
+	}
+	labels := make([]string, len(recs))
+	for i := range recs {
+		labels[i] = filepath.Base(opts.positional[i])
+	}
+	// Selected topic names, in first-seen order across files.
+	var topicNames []string
+	seen := map[string]bool{}
+	addName := func(n string) {
+		if !seen[n] {
+			seen[n] = true
+			topicNames = append(topicNames, n)
+		}
+	}
+	if len(opts.topics) > 0 {
+		for _, n := range opts.topics {
+			addName(n)
+		}
+	} else {
+		for _, r := range recs {
+			for _, t := range r.Topics() {
+				addName(t.Name)
+			}
+		}
+	}
+	seriesOf := func(fi int, name string) (chart.Series, string) {
+		r := recs[fi]
+		info, ok := r.Topic(name)
+		if !ok {
+			return chart.Series{}, ""
+		}
+		shift := alignShift(r, align)
+		samples := r.SamplesByID(info.ID, opts.from, opts.to)
+		pts, times := numericPoints(samples, shift)
+		label := filepath.Base(opts.positional[fi])
+		if len(recs) > 1 {
+			label += " " + name
+		} else {
+			label = name
+		}
+		_ = times
+		return chart.Series{Label: label, Points: pts}, name
+	}
+
+	printNonNumeric := func(fi int, name string, printed *bool) {
+		r := recs[fi]
+		info, ok := r.Topic(name)
+		if !ok {
+			return
+		}
+		samples := r.SamplesByID(info.ID, opts.from, opts.to)
+		pts, times := numericPoints(samples, 0)
+		if len(pts) > 0 || len(samples) == 0 {
+			return
+		}
+		if !*printed {
+			fmt.Fprintln(out)
+			*printed = true
+		}
+		fmt.Fprintf(out, "%s (%s): %d non-numeric sample(s)\n", name, labels[fi], len(samples))
+		fmt.Fprintf(out, "  publish rate %s\n", chart.RateSparkline(times, 60))
+		last := samples[len(samples)-1]
+		fmt.Fprintf(out, "  last at %s us: %s\n", strconv.FormatInt(last.TimeUs, 10), recording.ToText(last.Value))
+		_ = info
+	}
+
+	switch mode {
+	case "overlay":
+		for _, name := range topicNames {
+			var series []chart.Series
+			for fi := range recs {
+				if s, _ := seriesOf(fi, name); len(s.Points) > 0 {
+					series = append(series, s)
+				}
+			}
+			if len(series) == 0 {
+				printed := false
+				for fi := range recs {
+					printNonNumeric(fi, name, &printed)
+				}
+				if !printed {
+					fmt.Fprintf(out, "%s (no samples / unknown topic in these files)\n\n", name)
+				}
+				continue
+			}
+			fmt.Fprintln(out, chart.Render(series, chartOptions(opts, name)))
+			fmt.Fprintln(out)
+		}
+	case "files":
+		for fi, r := range recs {
+			var series []chart.Series
+			for _, name := range topicNames {
+				if s, _ := seriesOf(fi, name); len(s.Points) > 0 {
+					series = append(series, s)
+				}
+			}
+			if len(series) == 0 {
+				fmt.Fprintf(out, "%s (no numeric samples)\n\n", labels[fi])
+				continue
+			}
+			fmt.Fprintln(out, chart.Render(series, chartOptions(opts, labels[fi]+" ("+r.OpModeName()+")")))
+			fmt.Fprintln(out)
+		}
+	case "panels":
+		for fi := range recs {
+			for _, name := range topicNames {
+				s, _ := seriesOf(fi, name)
+				if len(s.Points) == 0 {
+					printed := false
+					printNonNumeric(fi, name, &printed)
+					continue
+				}
+				title := name
+				if len(recs) > 1 {
+					title = labels[fi] + " " + name
+				}
+				fmt.Fprintln(out, chart.Render([]chart.Series{s}, chartOptions(opts, title)))
+				fmt.Fprintln(out)
+			}
+		}
+	}
+	return ExitOK
+}
+
+func serveCmd(opts *options, out, err io.Writer) int {
+	addr := "127.0.0.1:8080"
+	if opts.addr != nil {
+		addr = *opts.addr
+	}
+	recs, code := loadAll(opts.positional, err)
+	if code != ExitOK {
+		return code
+	}
+	loaded := make([]webui.Loaded, len(recs))
+	for i, r := range recs {
+		loaded[i] = webui.Loaded{Label: filepath.Base(opts.positional[i]), Path: opts.positional[i], Rec: r}
+	}
+	srv := webui.New(loaded)
+	ln, lerr := srv.Listen(addr)
+	if lerr != nil {
+		fmt.Fprintf(err, "error: cannot listen on %s: %s\n", addr, lerr.Error())
+		return ExitUnreadable
+	}
+	fmt.Fprintf(out, "engram web UI: http://%s/  (%d recording(s))\n", listenDisplay(addr), len(recs))
+	for _, l := range loaded {
+		fmt.Fprintf(out, "  %s — %s, %d topic(s)\n", l.Label, l.Rec.OpModeName(), len(l.Rec.Topics()))
+	}
+	fmt.Fprintln(out, "Ctrl-C to stop.")
+	if serr := srv.Serve(ln); serr != nil {
+		fmt.Fprintf(err, "error: serve: %s\n", serr.Error())
+		return ExitUnreadable
+	}
+	return ExitOK
+}
+
+func listenDisplay(addr string) string {
+	if strings.HasPrefix(addr, ":") {
+		return "127.0.0.1" + addr
+	}
+	if strings.HasPrefix(addr, "0.0.0.0:") {
+		return "127.0.0.1" + addr[len("0.0.0.0"):]
+	}
+	return addr
+}
+
 // sleepInterrupted sleeps for micros microseconds; it reports true when
 // interrupted (Ctrl-C), mirroring Thread.sleep's InterruptedException.
 func sleepInterrupted(micros int64, sigCh chan os.Signal) bool {
@@ -461,7 +792,8 @@ func epochToLocal(epochMs int64) string {
 
 type options struct {
 	positional   []string
-	topic        *string
+	topic        *string // first --topic (single-topic commands)
+	topics       []string
 	from         int64
 	to           int64
 	format       *string
@@ -469,6 +801,13 @@ type options struct {
 	speed        float64
 	expectTopics []string
 	strict       bool
+	width        int
+	height       int
+	normalize    bool
+	spark        bool
+	mode         *string
+	align        *string
+	addr         *string
 }
 
 func parseOptions(args []string, start int) (*options, error) {
@@ -489,7 +828,57 @@ func parseOptions(args []string, start int) (*options, error) {
 			if err != nil {
 				return nil, err
 			}
-			o.topic = &v
+			if o.topic == nil {
+				vv := v
+				o.topic = &vv
+			}
+			for _, part := range strings.Split(v, ",") {
+				if part = strings.TrimSpace(part); part != "" {
+					o.topics = append(o.topics, part)
+				}
+			}
+		case "--width":
+			v, err := next("--width")
+			if err != nil {
+				return nil, err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("--width expects a positive whole number, got '%s'", v)
+			}
+			o.width = n
+		case "--height":
+			v, err := next("--height")
+			if err != nil {
+				return nil, err
+			}
+			n, err := strconv.Atoi(v)
+			if err != nil || n <= 0 {
+				return nil, fmt.Errorf("--height expects a positive whole number, got '%s'", v)
+			}
+			o.height = n
+		case "--normalize":
+			o.normalize = true
+		case "--spark":
+			o.spark = true
+		case "--mode":
+			v, err := next("--mode")
+			if err != nil {
+				return nil, err
+			}
+			o.mode = &v
+		case "--align":
+			v, err := next("--align")
+			if err != nil {
+				return nil, err
+			}
+			o.align = &v
+		case "--addr":
+			v, err := next("--addr")
+			if err != nil {
+				return nil, err
+			}
+			o.addr = &v
 		case "--expect-topic":
 			v, err := next("--expect-topic")
 			if err != nil {

@@ -78,6 +78,8 @@ Then, on your laptop, install the CLI straight from this repo:
 go install github.com/IamCoder18/engram/engram-cli/cmd/engram@latest
 engram inspect MyTeleOp_2026-09-28_144523.engram
 engram query  MyTeleOp_2026-09-28_144523.engram --topic drive/power
+engram chart  MyTeleOp_2026-09-28_144523.engram --topic drive/power   # ASCII chart in the terminal
+engram serve  MyAuto_2026-09-28_120000.engram MyTeleOp_2026-09-28_144523.engram  # web UI, http://127.0.0.1:8080/
 ```
 
 Full integration guide, including the `bulkRead` caveat that applies on Synapse
@@ -140,6 +142,48 @@ drive/power: 195 sample(s), rate 97.25 Hz, min -0.999923, max 0.999992, mean 0.1
         112022  0.04997916927067833
         122318  0.09983341664682815
 ```
+
+## Charting a recording
+
+`chart` draws each topic as an ASCII line chart (min/max envelope per column,
+so dense series don't alias). Give it several files and the same topic from
+each file overlays on one axis — the quickest Auto-vs-TeleOp comparison there
+is:
+
+```
+$ engram chart auto.engram teleop.engram --topic drive/power --width 72 --height 10
+drive/power
+        0.61      *******               ********              ********              *
+                 ·                      ┆      ┆              ┆      ┆              ┆
+                ·                       ┆      ┆              ┆      ┆              ┆
+               ·                 ********      ┆        *******      ┆        *******
+              ·                  ┆             ┆        ┆            ┆        ┆
+       0.075 *           ***     ┆             ***      ┆            ***      ┆
+                           ┆     ┆               ┆      ┆              ┆      ┆
+                           ┆     ┆               ┆      ┆              ┆      ┆
+                           ┆     ┆               ┆      ┆              ┆      ┆
+       -0.46               *******               ********              ********
+             0.1s                                                               32.5s
+             * drive/power [-0.46..0.6099]
+```
+
+`--topic` is repeatable (comma lists work), `--mode files|panels` changes the
+layout, `--normalize` scales each series to its own range, and `--align start`
+puts several files on a common START-relative timeline. Boolean topics plot
+as 0/1; topics without numeric values show a publish-rate sparkline instead.
+`inspect --spark` adds a one-line sparkline per topic, and `inspect` accepts
+several files.
+
+For interactive work, `engram serve <file...>` starts a local web UI
+(`http://127.0.0.1:8080/` by default, `--addr` to change, e.g. `0.0.0.0:8080`
+for LAN access) with canvas charts for one or many recordings at once:
+per-file and per-topic toggles, stacked or overlaid panels (by series, topic,
+or file), line/step/points/area rendering, normalize and fixed-Y options,
+drag-to-zoom time window with INIT/START/STOP markers, a synced crosshair, a
+choice of downsampling (min/max, LTTB, mean), dark/light themes, per-series
+statistics and CSV export, and PNG export per panel. The binary serves
+everything itself — no network, CDN, or extra dependencies — and has no
+authentication, so bind it to loopback unless your network is trusted.
 
 ## Bounding what a season of practice leaves behind
 

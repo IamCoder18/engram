@@ -245,6 +245,21 @@ func (r *Recording) StatsByID(id uint32, fromUs, toUs int64) TopicStats {
 	return st
 }
 
+// AsDouble converts numeric sample values (float/int) to float64. Bool
+// values convert to 1/0 via AsBoolFloat.
+func AsDouble(v any) (float64, bool) { return asDouble(v) }
+
+// AsBoolFloat converts a bool sample value to 1 or 0.
+func AsBoolFloat(v any) (float64, bool) {
+	if b, ok := v.(bool); ok {
+		if b {
+			return 1, true
+		}
+		return 0, true
+	}
+	return 0, false
+}
+
 func asDouble(v any) (float64, bool) {
 	switch n := v.(type) {
 	case float64:
