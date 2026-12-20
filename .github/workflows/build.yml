@@ -36,14 +36,21 @@ jobs:
         # lowest JDK with broad toolchain support, and on 21.
         run: ./gradlew build --console=plain
 
-      - name: Verify the runnable jar works
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: engram-cli/go.mod
+
+      - name: Build the Go CLI and smoke-test it
         run: |
-          ./gradlew :engram-replay:fatJar --console=plain
-          java -jar engram-replay/build/libs/engram-replay-*-all.jar --help
+          cd engram-cli
+          go vet ./...
+          go build -o engram ./cmd/engram
+          ./engram --help
 
       - uses: actions/upload-artifact@v4
         if: always()
         with:
-          name: engram-replay-jar
-          path: engram-replay/build/libs/*-all.jar
+          name: engram-cli-binary
+          path: engram-cli/engram
           if-no-files-found: warn

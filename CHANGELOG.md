@@ -55,6 +55,19 @@ whether the recording is actually complete: `unfinalized` (no
   select the same oldest file and the loser's refused delete would abort it
   early.
 
+### Removed
+
+- **The Java `engram-replay` module.** The desktop CLI is now the Go module in
+  `engram-cli/`; install it from this repo with
+  `go install github.com/IamCoder18/engram/engram-cli/cmd/engram@latest`.
+  The wire format, commands, output, and exit codes are unchanged — the Go
+  CLI's output was verified byte-for-byte against the Java CLI (including
+  float formatting and truncated/gzipped recordings) before removal — but
+  there is no runnable jar and no published Java reader API any more. The
+  `com.aaravlabs:engram-replay:0.1.0` artifacts already on Maven Central are
+  unaffected; they simply have no successor. Recorder tests now read writer
+  output back through a test-only protobuf parser (`RecordedFile`).
+
 ### Fixed
 
 - `EngramSession#completedPrunePasses()`. `lastPruneResult()` alone cannot
@@ -68,7 +81,9 @@ whether the recording is actually complete: `unfinalized` (no
 
 ### Test coverage
 
-- 276 tests, 0 skipped, plus the opt-in soak.
+- 167 tests, 0 skipped, plus the opt-in soak. (The removed Java replay module
+  took its CLI/reader tests with it; the Go CLI was verified against the Java
+  CLI's output directly instead — see Removed.)
 
 ## [0.1.0] — 2026-09-28
 

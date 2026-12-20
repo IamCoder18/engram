@@ -56,12 +56,12 @@ the one change that removes the resulting gap.
 ┌────────────────────────────────────────────────────────────┐
 │                       Desktop                               │
 │                                                            │
-│   .engram ─▶ EngramRecordingReader ─▶ EngramRecording      │
+│   .engram ─▶ recording.Reader ─▶ Recording (Go)            │
 │             (gzip + truncation)      (indexed, queryable)  │
 │                                          │                 │
 │                          ┌───────────────┼───────────────┐ │
 │                          ▼               ▼               ▼ │
-│                     JsonExporter   NdjsonExporter   CsvExporter
+│                     JSON export    NDJSON export    CSV export
 └────────────────────────────────────────────────────────────┘
 ```
 
@@ -249,15 +249,15 @@ instead, which is the whole of the scriptable contract.
 
 ## Replay
 
-`EngramRecordingReader` parses a file into an immutable `EngramRecording`, which
-decodes every event up front so range and point-in-time queries are a binary
-search rather than a scan — a full match is roughly 30k samples.
+The Go CLI's reader (`engram-cli/internal/recording`) parses a file into an
+immutable in-memory recording, decoding every event up front so range queries
+are a binary search rather than a scan — a full match is roughly 30k samples.
 
 **Gzip** is detected from the leading magic bytes and decompressed transparently.
 
 **Truncation** is expected, not exceptional. A robot process that dies before its
 final flush leaves a file ending mid-message. Parsing stops at the last complete
-event, sets `isTruncated()`, and everything before it stays queryable —
+event, flags the recording truncated, and everything before it stays queryable —
 diagnosing a crashed run is exactly when the partial data is most valuable.
 
 **Ordering.** Events are stored in file order. Because several threads publish
@@ -292,14 +292,13 @@ engram/
 │   ├── RecorderConfig / Stats / Log
 │   └── annotation/Recorded
 │
-├── engram-replay/                   # desktop side
-│   ├── EngramRecordingReader        # parse (+ gzip, truncation)
-│   ├── EngramRecording              # query API
-│   ├── CaptureReport                # completeness verdict
-│   ├── TopicInfo / Sample / TopicStats
-│   ├── Values                       # decoding
-│   ├── export/                      # JSON, NDJSON, CSV
-│   └── cli/Main                     # the engram command
+├── engram-cli/                      # desktop side (Go; its own module)
+│   ├── cmd/engram                   # the engram command
+│   ├── internal/recording           # parse (+ gzip, truncation), query, CaptureReport
+│   ├── internal/cli                 # inspect/topics/query/export/play
+│   ├── internal/export              # JSON, NDJSON, CSV
+│   ├── internal/javfmt              # Java-compatible float formatting
+│   └── internal/engramproto         # bindings generated from the shared .proto
 │
 └── docs/
 ```
@@ -307,7 +306,7 @@ engram/
 Dependency rules, enforced by the build:
 
 - `engram-recorder` → `engram-proto` + Synapse *(compile-only)*
-- `engram-replay` → `engram-proto` only
+- `engram-cli` → Go bindings generated from `engram-proto`'s `.proto` only (its own Go module, built separately from Gradle)
 - neither references the FTC SDK or any `android.*` type
 
 `engram-recorder` has **no FTC SDK dependency**, which is why the integration is
@@ -321,7 +320,7 @@ plain desktop JVM.
 
 ## Testing
 
-275 tests, plus an opt-in soak. The structure is deliberate:
+167 tests, plus an opt-in soak. The structure is deliberate:
 
 - **`ProtoFramingTest`** pins the hand-rolled length-delimited framing against
   protobuf's own encoder, across every varint width boundary. The recorder
@@ -332,9 +331,11 @@ plain desktop JVM.
 - **`RecordingOrchestratorTest`** covers the decorator's entire pass-through
   surface against a real Synapse orchestrator. A missing override would only
   surface when Synapse next adds a method.
-- **`RoundTripTest`** records with the production writer and reads back with the
-  production reader, driving real `Node` lifecycle and a real publish loop. This
-  is the test that proves the two halves of the format agree.
+- **`RoundTripTest`** records with the production writer and reads back with
+  `RecordedFile`, an independent test-only parser over the protobuf bindings
+  (the production desktop reader is the Go CLI), driving real `Node` lifecycle
+  and a real publish loop. This is the test that proves the writer's bytes
+  agree with an independent reading of the format.
 - **`PublishListenerCaptureTest`** covers the reflective attach path by putting
   a stub `com.aaravlabs.synapse.PublishListener` on the test classpath and
   attaching to a real class that declares `addPublishListener`. Without the
@@ -350,18 +351,22 @@ plain desktop JVM.
   test would catch, and a bad one to meet at a competition. The recorder is
   therefore built on `java.io.File` and `java.text.SimpleDateFormat`, and this
   test fails the build if that regresses.
-- **`engram-replay`'s tests** construct protobuf messages directly and never use
-  the recorder, because `engram-replay` does not depend on it. That way a
-  matching mistake in the writer and the reader cannot cancel out.
+- **The Go CLI** reads the published wire format with code generated from the
+  same `.proto` the Java writer uses, but none of its framing, gzip, or
+  truncation handling is shared with the writer. Its output (including exit
+  codes) was verified byte-for-byte against the former Java CLI across
+  healthy, gzipped, truncated, unfinalized, and damaged recordings before the
+  Java module was removed.
 - **`RetentionPolicyTest`** covers selection, the floor, the live recording,
   non-recording files, and the delete-refused path. The refusal case uses a
   package-private seam rather than a read-only directory, because a filesystem
   fixture that behaves differently when the suite runs as root is exactly the
   kind of test that only fails in someone else's CI.
-- **`CaptureReportTest`** covers healthy, unfinalized, truncated,
-  declared-but-never-published, undeclared, and expectation-missing recordings —
-  including one test that pins the *absence* of a finding, so the known blind
-  spot cannot be quietly forgotten.
+- **Capture completeness** (healthy, unfinalized, truncated,
+  declared-but-never-published, undeclared, expectation-missing) is computed by
+  the Go CLI's `CaptureReport`; the damaged-recording fixtures used to verify
+  it against the Java CLI are the cases that pin the known blind spot, so it
+  cannot be quietly forgotten.
 
 ### The soak
 

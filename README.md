@@ -17,17 +17,17 @@ experience leaves behind. This captures the trace of a run and plays it back.
 │    ↓               │   copy off      │  engram query        │
 │  EngramSession     │   the robot     │  engram export       │
 │    ↓               │  ─────────────► │    ↓                 │
-│  Orchestrator      │   match.engram  │  EngramRecording     │
-│    ↓ publish()     │                 │  (query API)         │
+│  Orchestrator      │   match.engram  │  recording (Go)      │
+│    ↓ publish()     │                 │  (in-memory query)   │
 │  Recorder → file   │                 │                      │
 └────────────────────┘                 └──────────────────────┘
 ```
 
 ## Status
 
-**0.1.0, working and tested.** 275 tests, including round trips that record
-through a real Synapse orchestrator and read back through the production reader,
-and a stub `PublishListener` that makes the reflective attach path testable.
+**0.1.0, working and tested.** 167 tests, including round trips that record
+through a real Synapse orchestrator and read back through an independent test
+parser, and a stub `PublishListener` that makes the reflective attach path testable.
 Plus an opt-in 150-second soak that measures the "never blocks the publisher"
 and "never allocates unboundedly" claims rather than only arguing them.
 
@@ -37,11 +37,11 @@ and "never allocates unboundedly" claims rather than only arguing them.
 |--------|---------|-----------|
 | `engram-proto` | — | `protobuf-java` |
 | `engram-recorder` | Robot Controller (Android API 24+) | `engram-proto`, Synapse *(compile-only)* |
-| `engram-replay` | Desktop | `engram-proto` |
+| `engram-cli` | Desktop (Go) | Go bindings generated from `engram-proto`'s `.proto` |
 
-Neither the recorder nor the replay tool depends on the FTC SDK or on Android.
-That is deliberate: it is what lets the whole system be tested on a plain
-desktop JVM.
+Neither the recorder nor the desktop CLI depends on the FTC SDK or on Android.
+That is deliberate: the recorder is tested on a plain desktop JVM, and the CLI
+reads recordings on a laptop with nothing but the Go binary — no JRE.
 
 ## Quick start
 
@@ -72,11 +72,12 @@ public class MyTeleOp extends SafeOpMode {
 }
 ```
 
-Then, on your laptop:
+Then, on your laptop, install the CLI straight from this repo:
 
 ```bash
-java -jar engram-replay-all.jar inspect MyTeleOp_2026-09-28_144523.engram
-java -jar engram-replay-all.jar query  MyTeleOp_2026-09-28_144523.engram --topic drive/power
+go install github.com/IamCoder18/engram/engram-cli/cmd/engram@latest
+engram inspect MyTeleOp_2026-09-28_144523.engram
+engram query  MyTeleOp_2026-09-28_144523.engram --topic drive/power
 ```
 
 Full integration guide, including the `bulkRead` caveat that applies on Synapse
@@ -215,13 +216,15 @@ tool will tell you what you got.
 ## Building
 
 ```bash
-./gradlew build                              # compile, test, package
-./gradlew :engram-replay:fatJar              # self-contained runnable jar
-java -jar engram-replay/build/libs/engram-replay-*-all.jar --help
+./gradlew build                              # engram-proto + engram-recorder: compile, test, package
+go install github.com/IamCoder18/engram/engram-cli/cmd/engram@latest   # the desktop CLI, from this repo
+engram --help
 ```
 
-Requires a JDK 17 or newer. Output targets Java 11 bytecode so it drops into an
-existing FTC team project unchanged.
+The Java modules require a JDK 17 or newer to build; output targets Java 11
+bytecode so it drops into an existing FTC team project unchanged. Building the
+Go CLI from source instead (`cd engram-cli && go build ./cmd/engram`) requires
+Go 1.23 or newer.
 
 ## Load testing
 

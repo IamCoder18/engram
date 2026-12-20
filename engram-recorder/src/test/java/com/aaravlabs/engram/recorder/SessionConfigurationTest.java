@@ -1,7 +1,5 @@
 package com.aaravlabs.engram.recorder;
 
-import com.aaravlabs.engram.replay.EngramRecording;
-import com.aaravlabs.engram.replay.EngramRecordingReader;
 import com.aaravlabs.engram.recorder.annotation.Recorded;
 import com.aaravlabs.synapse.Orchestrator;
 import org.junit.jupiter.api.AfterEach;
@@ -122,7 +120,7 @@ class SessionConfigurationTest {
                 recorder.onPublish("t", (double) i, System.nanoTime());
             }
             recorder.flush();
-            EngramRecording recording = EngramRecordingReader.read(session.file());
+            RecordedFile recording = RecordedFile.read(session.file());
             assertTrue(recording.samples("t").size() >= 15,
                     "a 7-event flush threshold should have written most samples already");
         } finally {
@@ -145,7 +143,7 @@ class SessionConfigurationTest {
         } finally {
             session.close();
         }
-        EngramRecording recording = EngramRecordingReader.read(session.file());
+        RecordedFile recording = RecordedFile.read(session.file());
         assertEquals(1.0, (Double) recording.valueAt("a", Long.MAX_VALUE).orElseThrow());
     }
 

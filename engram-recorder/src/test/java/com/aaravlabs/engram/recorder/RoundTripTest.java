@@ -1,14 +1,5 @@
 package com.aaravlabs.engram.recorder;
 
-import com.aaravlabs.engram.replay.EngramRecording;
-import com.aaravlabs.engram.replay.EngramRecordingReader;
-import com.aaravlabs.engram.replay.Sample;
-import com.aaravlabs.engram.replay.TopicInfo;
-import com.aaravlabs.engram.replay.TopicStats;
-import com.aaravlabs.engram.replay.Values;
-import com.aaravlabs.engram.replay.export.CsvExporter;
-import com.aaravlabs.engram.replay.export.JsonExporter;
-import com.aaravlabs.engram.replay.export.NdjsonExporter;
 import com.aaravlabs.synapse.Orchestrator;
 import com.aaravlabs.synapse.annotation.RunPeriodically;
 import com.aaravlabs.synapse.annotation.SubscribedTo;
@@ -19,7 +10,6 @@ import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
 import java.io.IOException;
-import java.io.StringWriter;
 import java.io.File;
 import java.util.ArrayList;
 import java.util.List;
@@ -32,9 +22,10 @@ import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
- * Records with the production writer and reads back with the production
- * reader. This is the test that matters most: it is the only one that proves
- * the two halves of the format actually agree, and it drives a real Synapse
+ * Records with the production writer and reads back with {@link RecordedFile},
+ * an independent test parser for the wire format (the desktop reader is the
+ * Go {@code engram-cli}). This is the test that matters most: it proves the
+ * writer's bytes agree with an independent reading of the format, and it drives a real Synapse
  * orchestrator and a real {@link Node} doing a {@code bulkRead}-shaped
  * publish loop rather than calling the recorder directly.
  */
@@ -76,7 +67,7 @@ class RoundTripTest {
             session.close();
         }
 
-        EngramRecording recording = EngramRecordingReader.read(new File(dir, "run.engram"));
+        RecordedFile recording = RecordedFile.read(new File(dir, "run.engram"));
 
         assertFalse(recording.isTruncated());
         assertEquals("RoundTrip", recording.opModeName());
@@ -106,15 +97,15 @@ class RoundTripTest {
             session.close();
         }
 
-        EngramRecording recording = EngramRecordingReader.read(new File(dir, "m.engram"));
+        RecordedFile recording = RecordedFile.read(new File(dir, "m.engram"));
 
-        TopicInfo vel = recording.topic("motor/left/vel").orElseThrow();
+        RecordedFile.Topic vel = recording.topic("motor/left/vel").orElseThrow();
         assertEquals("java.lang.Double", vel.javaType());
         assertEquals(1, vel.publishCount());
         assertTrue(vel.firstTimeUs() >= 0);
         assertEquals(vel.firstTimeUs(), vel.lastTimeUs());
 
-        TopicInfo count = recording.topic("count").orElseThrow();
+        RecordedFile.Topic count = recording.topic("count").orElseThrow();
         assertEquals("java.lang.Integer", count.javaType());
         assertEquals(7, (Integer) recording.valueAt("count", Long.MAX_VALUE).orElseThrow());
     }
@@ -140,7 +131,7 @@ class RoundTripTest {
         }
         session.close();
 
-        EngramRecording recording = EngramRecordingReader.read(new File(dir, "node.engram"));
+        RecordedFile recording = RecordedFile.read(new File(dir, "node.engram"));
 
         long ticks = recording.topic("driver/ticks")
                 .orElseThrow(() -> new AssertionError("the node's publishes were not recorded"))
@@ -168,8 +159,8 @@ class RoundTripTest {
             session.close();
         }
 
-        EngramRecording recording = EngramRecordingReader.read(file);
-        List<Sample> samples = recording.samples("ramp");
+        RecordedFile recording = RecordedFile.read(file);
+        List<RecordedFile.Sample> samples = recording.samples("ramp");
         assertEquals(4, samples.size());
 
         // Timestamps are relative to INIT, which precedes the first publish, so
@@ -207,7 +198,7 @@ class RoundTripTest {
             session.close();
         }
 
-        EngramRecording recording = EngramRecordingReader.read(file);
+        RecordedFile recording = RecordedFile.read(file);
         long first = recording.samples("s").get(0).timeUs();
 
         assertEquals(10, recording.samples("s", 0, Long.MAX_VALUE).size());
@@ -232,7 +223,7 @@ class RoundTripTest {
             session.close();
         }
 
-        TopicStats stats = EngramRecordingReader.read(file).stats("v");
+        RecordedFile.Stats stats = RecordedFile.read(file).stats("v");
 
         assertEquals(5, stats.publishCount());
         assertEquals(5, stats.numericCount());
@@ -257,8 +248,8 @@ class RoundTripTest {
             out.write(readAllBytes(plain));
         }
 
-        EngramRecording fromPlain = EngramRecordingReader.read(plain);
-        EngramRecording fromGzip = EngramRecordingReader.read(gzipped);
+        RecordedFile fromPlain = RecordedFile.read(plain);
+        RecordedFile fromGzip = RecordedFile.read(gzipped);
 
         assertEquals(fromPlain.topics().size(), fromGzip.topics().size());
         assertEquals(fromPlain.samples("g").size(), fromGzip.samples("g").size());
@@ -267,41 +258,6 @@ class RoundTripTest {
                 "gzip should shrink a repetitive recording");
     }
 
-    @Test
-    void everyExporterProducesOutputFromARealRecording(@TempDir File dir) throws Exception {
-        File file = new File(dir, "export.engram");
-        EngramSession session = EngramSession.start(
-                "Export", file, orchestrator, RecorderConfig.defaults(), null);
-        try {
-            session.orchestrator().publish("a", 1.0);
-            session.orchestrator().publish("b", "text");
-            session.orchestrator().publish("a", 2.0);
-        } finally {
-            session.close();
-        }
-
-        EngramRecording recording = EngramRecordingReader.read(file);
-
-        String json = render(w -> JsonExporter.export(recording, w));
-        assertTrue(json.contains("\"opMode\": \"Export\""), json);
-        assertTrue(json.contains("\"name\": \"a\""), json);
-        assertTrue(json.contains("\"value\": 1.0"), json);
-        assertTrue(json.contains("\"value\": \"text\""), json);
-
-        String ndjson = render(w -> NdjsonExporter.export(recording, w));
-        assertTrue(ndjson.contains("\"kind\":\"header\""), ndjson);
-        assertTrue(ndjson.contains("\"kind\":\"sample\""), ndjson);
-        // header + 2 topics + 2 lifecycle (INIT, STOP) + 3 samples = 8 lines
-        assertEquals(8, ndjson.trim().split("\n").length, ndjson);
-
-        String csv = render(w -> CsvExporter.export(recording, w));
-        assertTrue(csv.startsWith("time_us,topic,value\n"), csv);
-        assertEquals(4, csv.trim().split("\n").length, csv);
-
-        String filtered = render(w -> CsvExporter.export(recording, w, "a", 0, Long.MAX_VALUE));
-        assertTrue(filtered.startsWith("time_us,value\n"), filtered);
-        assertEquals(3, filtered.trim().split("\n").length, filtered);
-    }
 
     @Test
     void unknownTopicsAreRejectedRatherThanSilentlyEmpty(@TempDir File dir) throws IOException {
@@ -311,7 +267,7 @@ class RoundTripTest {
         session.orchestrator().publish("real", 1.0);
         session.close();
 
-        EngramRecording recording = EngramRecordingReader.read(file);
+        RecordedFile recording = RecordedFile.read(file);
 
         org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
                 () -> recording.samples("typo", 0, Long.MAX_VALUE));
@@ -354,7 +310,7 @@ class RoundTripTest {
             session.close();
         }
 
-        EngramRecording recording = EngramRecordingReader.read(file);
+        RecordedFile recording = RecordedFile.read(file);
 
         assertFalse(recording.isTruncated());
         assertEquals(threads + 1, recording.topics().size(), recording.topics().toString());
@@ -369,9 +325,9 @@ class RoundTripTest {
 
     // ---- helpers ---------------------------------------------------------
 
-    private static List<Object> values(EngramRecording recording, String topic) {
+    private static List<Object> values(RecordedFile recording, String topic) {
         List<Object> out = new ArrayList<>();
-        for (Sample s : recording.samples(topic)) {
+        for (RecordedFile.Sample s : recording.samples(topic)) {
             out.add(s.value());
         }
         return out;
@@ -389,15 +345,6 @@ class RoundTripTest {
         }
     }
 
-    private static String render(WriterConsumer body) throws IOException {
-        StringWriter writer = new StringWriter();
-        body.write(writer);
-        return writer.toString();
-    }
-
-    private interface WriterConsumer {
-        void write(java.io.Writer out) throws IOException;
-    }
 
     enum DriveMode { AUTONOMOUS, TELEOP }
 
@@ -433,11 +380,11 @@ class RoundTripTest {
             session.close();
         }
 
-        EngramRecording recording = EngramRecordingReader.read(file);
-        Sample sample = recording.samples("mystery").get(0);
+        RecordedFile recording = RecordedFile.read(file);
+        RecordedFile.Sample sample = recording.samples("mystery").get(0);
 
         assertFalse(sample.hasValue());
-        assertEquals(Values.UNRECORDED, sample.value());
+        assertEquals(RecordedFile.UNRECORDED, sample.value());
         assertEquals(1, recording.topic("mystery").orElseThrow().unrecordedCount());
     }
 }

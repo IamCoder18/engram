@@ -28,8 +28,9 @@ cd engram
 ./gradlew build
 ```
 
-Requires a JDK 17 or newer to build. The output targets Java 11 bytecode so it
-drops into an existing FTC team project unchanged.
+Requires a JDK 17 or newer to build the Java modules. The output targets
+Java 11 bytecode so it drops into an existing FTC team project unchanged. The
+desktop CLI is Go (`engram-cli/`, Go 1.23+); it is not part of the Gradle build.
 
 ## Releasing
 
@@ -46,6 +47,11 @@ gpg --verify ~/.m2/repository/com/aaravlabs/engram-recorder/*/engram-recorder-*.
 git tag -a v0.1.0 -m "Initial release" && git push origin main --tags
 ```
 
+The Go CLI is versioned separately: tag `engram-cli/vX.Y.Z` (for example
+`engram-cli/v0.2.0`) — that is the version `go install
+github.com/IamCoder18/engram/engram-cli/cmd/engram@latest` resolves, and it
+does not trigger the Maven `publish.yml` workflow, which listens for `v*`.
+
 `publish.yml` runs the tests first and only then uploads, so a failing test
 costs no Central deployment. If the upload step fails *after* a partial
 deployment, check whether Central already accepted it before re-running --
@@ -59,9 +65,8 @@ and live as repository secrets.
 ## Before opening a pull request
 
 ```bash
-./gradlew build              # compiles, tests, and packages everything
-./gradlew :engram-replay:fatJar
-java -jar engram-replay/build/libs/engram-replay-*-all.jar --help
+./gradlew build              # compiles, tests, and packages the Java modules
+cd engram-cli && go build -o /tmp/engram ./cmd/engram && /tmp/engram --help
 ```
 
 The build must be green. There are no skipped or ignored tests, and no
@@ -100,10 +105,11 @@ contact with someone else's runner.
 - **The wire format needs byte-level tests.** `ProtoFramingTest` pins the
   length-delimited framing against protobuf's own encoder. If you change framing,
   that test is the one that must keep passing.
-- **Reader tests must not use the recorder to build their input.**
-  `engram-replay` does not depend on `engram-recorder` on purpose, so its tests
-  construct protobuf messages directly. That keeps a matching mistake in the
-  writer and the reader from cancelling out.
+- **Reader tests must not use the recorder to build their input.** The
+  recorder tests read writer output back with `RecordedFile`, a test-only
+  parser over the protobuf bindings, and the Go CLI (`engram-cli`) shares no
+  framing or parsing code with the Java writer. That keeps a matching mistake
+  in the writer and the reader from cancelling out.
 
 ## Changing the wire format
 
@@ -113,8 +119,9 @@ robot must stay readable by tools released later.
 - Additive field changes are fine: bump `format_version` in the header, and old
   readers will ignore the new field.
 - Removing or repurposing a field number is not.
-- Any change needs the format-version test in `EngramRecordingReaderTest` to
-  still make sense, and a line in `CHANGELOG.md`.
+- Any change needs the Go CLI in `engram-cli` to still read recordings written
+  before it, a recorder round-trip test still to make sense, and a line in
+  `CHANGELOG.md`.
 
 ## Style
 

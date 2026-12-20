@@ -1,6 +1,5 @@
 package com.aaravlabs.engram.recorder;
 
-import com.aaravlabs.engram.replay.EngramRecordingReader;
 import com.aaravlabs.engram.recorder.annotation.Recorded;
 import com.aaravlabs.synapse.Orchestrator;
 import org.junit.jupiter.api.AfterEach;
@@ -343,7 +342,7 @@ class RetentionPolicyTest {
         awaitFreshPrune(session, passesBefore);
         assertTrue(recordings(dir).size() <= 3, "the post-close pass brings the directory within its limit");
         assertTrue(new File(dir, "run.engram").exists(), "and never at the expense of the live recording");
-        assertEquals(2, EngramRecordingReader.read(new File(dir, "run.engram"))
+        assertEquals(2, RecordedFile.read(new File(dir, "run.engram"))
                 .topic("t").orElseThrow().publishCount());
     }
 
@@ -422,7 +421,7 @@ class RetentionPolicyTest {
                 "a one-recording directory must keep its recording");
         assertEquals(1, recordings(dir).size());
         // And the recording is still readable: retention never corrupts one.
-        assertEquals(50, EngramRecordingReader.read(new File(dir, "solo.engram"))
+        assertEquals(50, RecordedFile.read(new File(dir, "solo.engram"))
                 .topic("t").orElseThrow().publishCount());
     }
 

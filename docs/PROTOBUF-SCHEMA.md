@@ -59,8 +59,8 @@ length-delimited stream without an index).
 
 So each topic's `TopicDeclaration` is emitted inline, on the thread that first
 publishes to it, immediately before the publish that triggered it. The reader
-rebuilds the manifest by scanning declarations. `EngramRecording#topics()`
-returns the result, so callers never see the difference.
+rebuilds the manifest by scanning declarations, so callers never see the
+difference.
 
 The declaration is emitted from inside `ConcurrentHashMap.computeIfAbsent`, which
 is what guarantees the ordering even when several threads publish to the same new
@@ -103,7 +103,7 @@ resolving a topic before any query.
 
 It is **advisory**. A topic declared as `Number` may legitimately carry an
 `Integer` and then a `Double`, so the `oneof` on each sample is always the
-authority. `EngramRecordingQueryTest` pins this behaviour.
+authority.
 
 ### `uint64 rel_time_us`
 
@@ -125,8 +125,8 @@ readers ignore unknown fields; a bump signals a breaking change.
 A file ending mid-message is a normal outcome, not corruption: it is what a robot
 process that dies before its final flush leaves behind.
 
-`EngramRecordingReader` stops at the last complete message and sets
-`isTruncated()`. Everything decoded before that point stays queryable, because
+The reader (the Go CLI in `engram-cli`) stops at the last complete message and
+flags the recording truncated. Everything decoded before that point stays queryable, because
 diagnosing a crashed run is exactly when partial data is most valuable. A file
 that simply ends on a message boundary is *not* truncation — it means the run
 ended without a `LIFECYCLE_STOP`, and the reader reports that as a missing stop

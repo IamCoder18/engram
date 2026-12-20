@@ -29,10 +29,17 @@ jobs:
       - name: Build and test
         run: ./gradlew --no-daemon build
 
-      - name: Verify the runnable jar
+      - name: Set up Go
+        uses: actions/setup-go@v5
+        with:
+          go-version-file: engram-cli/go.mod
+
+      - name: Build the Go CLI and smoke-test it
         run: |
-          ./gradlew --no-daemon :engram-replay:fatJar
-          java -jar engram-replay/build/libs/engram-replay-*-all.jar --help
+          cd engram-cli
+          go vet ./...
+          go build -o engram ./cmd/engram
+          ./engram --help
 
       - name: Upload test results
         if: always()

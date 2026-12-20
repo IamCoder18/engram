@@ -25,12 +25,11 @@ dependencies {
     api "com.aaravlabs:synapse:${synapseVersion}"
     testImplementation "com.aaravlabs:synapse:${synapseVersion}"
 
-    // Test-only: lets the round-trip tests in this module write a real
-    // recording and read it back with the production reader, so the two
-    // halves of the format are verified against each other rather than
-    // against a hand-built expectation. engram-replay does not depend on this
-    // module, so this introduces no cycle.
-    testImplementation project(':engram-replay')
+    // No testImplementation on a reader module: since the desktop CLI moved
+    // to Go (engram-cli), the tests in this module read recordings back with
+    // RecordedFile, a test-only parser over engram-proto, so what the writer
+    // emits is verified against an independent reading of the wire format
+    // rather than against a hand-built expectation.
 }
 
 // Deliberately no FTC SDK dependency.

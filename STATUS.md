@@ -1,5 +1,10 @@
 # Engram — Status
 
+> **Update:** the Java `engram-replay` module described below has been removed
+> and replaced by the Go CLI in `engram-cli/`
+> (`go install github.com/IamCoder18/engram/engram-cli/cmd/engram@latest`).
+> The rest of this file is the historical 0.1.0 snapshot as of the date below.
+
 **Date:** 2026-09-30
 **Repos:** `IamCoder18/engram` (published) · `IamCoder18/synapse` PR #27 (open, **not ready to merge**)
 

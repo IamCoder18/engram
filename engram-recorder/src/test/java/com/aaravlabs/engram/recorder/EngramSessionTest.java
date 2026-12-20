@@ -1,7 +1,5 @@
 package com.aaravlabs.engram.recorder;
 
-import com.aaravlabs.engram.replay.EngramRecording;
-import com.aaravlabs.engram.replay.EngramRecordingReader;
 import com.aaravlabs.synapse.Orchestrator;
 import com.aaravlabs.synapse.ftc.HardwareView;
 import org.junit.jupiter.api.AfterEach;
@@ -57,7 +55,7 @@ class EngramSessionTest {
             session.close();
         }
 
-        EngramRecording recording = read(dir);
+        RecordedFile recording = read(dir);
         assertEquals(0.75, (Double) recording.valueAt("drive/power", Long.MAX_VALUE).orElseThrow());
         assertEquals(Boolean.TRUE, recording.valueAt("g1/a", Long.MAX_VALUE).orElseThrow());
     }
@@ -100,7 +98,7 @@ class EngramSessionTest {
         session.orchestrator().publish("a", 1.0);
         session.close();
 
-        EngramRecording recording = read(dir);
+        RecordedFile recording = read(dir);
         assertEquals(0, recording.initTimeUs());
         assertTrue(recording.startTimeUs() >= 0, "START should be recorded");
         assertTrue(recording.stopTimeUs() >= recording.startTimeUs(), "STOP should follow START");
@@ -116,7 +114,7 @@ class EngramSessionTest {
         session.close();
         session.close();
 
-        EngramRecording recording = read(dir);
+        RecordedFile recording = read(dir);
         assertFalse(recording.isTruncated());
         assertEquals(1, recording.samples("a").size());
     }
@@ -129,7 +127,7 @@ class EngramSessionTest {
 
         wrapped.publish("late", 1.0);
 
-        EngramRecording recording = read(dir);
+        RecordedFile recording = read(dir);
         assertFalse(recording.topic("late").isPresent(),
                 "a publish after close must not introduce a topic");
         assertEquals(1, session.stats().publishesDropped());
@@ -158,7 +156,7 @@ class EngramSessionTest {
             // A HardwareView over the real orchestrator, as bulkRead creates.
             new HardwareView(orchestrator).publish("sensor/odom", 1.0);
 
-            EngramRecording recording = readAfterPartial(session);
+            RecordedFile recording = readAfterPartial(session);
             assertFalse(recording.topic("sensor/odom").isPresent(),
                     "documents the decorator's known gap");
         } finally {
@@ -174,7 +172,7 @@ class EngramSessionTest {
             HardwareView recordingView = new HardwareView(session.orchestrator());
             recordingView.publish("sensor/odom", 42.0);
 
-            EngramRecording recording = readAfterPartial(session);
+            RecordedFile recording = readAfterPartial(session);
             assertEquals(1, recording.samples("sensor/odom").size(),
                     "the recording() workaround must close the gap");
             assertEquals(42.0, (Double) recording.valueAt("sensor/odom", Long.MAX_VALUE).orElseThrow());
@@ -287,15 +285,15 @@ class EngramSessionTest {
         file.delete();
     }
 
-    private static EngramRecording read(File dir) throws IOException {
-        return EngramRecordingReader.read(new File(dir, "session-decorator.engram"));
+    private static RecordedFile read(File dir) throws IOException {
+        return RecordedFile.read(new File(dir, "session-decorator.engram"));
     }
 
     /** Reads mid-session by flushing queued events and parsing what is there. */
-    private static EngramRecording readAfterPartial(EngramSession session) throws IOException {
+    private static RecordedFile readAfterPartial(EngramSession session) throws IOException {
         session.recorder().flush();
         // The STOP event has not been written yet, so the file has no trailing
         // marker; parseDelimitedFrom handles a clean end of stream.
-        return EngramRecordingReader.read(session.file());
+        return RecordedFile.read(session.file());
     }
 }

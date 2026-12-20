@@ -314,36 +314,28 @@ issue — see [SECURITY.md](../SECURITY.md).
 
 ## Reading a recording
 
-```java
-EngramRecording r = EngramRecordingReader.read(Paths.get("match.engram"));
+Recordings are read by the Go `engram` CLI (see [Command line](#command-line)
+below for installing it). There is no published Java reader API any more; the
+CLI answers the same questions:
 
-r.opModeName();                 // "MyTeleOp"
-r.durationUs();                 // microseconds, or -1 if unknown
-r.isTruncated();                // did the robot die mid-write?
-r.topics();                     // List<TopicInfo>, in declaration order
-
-// What was a topic holding at a moment?
-double power = (Double) r.valueAt("drive/power", 12_500_000).orElse(0.0);
-
-// Everything a topic did in a window, in time order.
-for (Sample s : r.samples("drive/power", 10_000_000, 13_000_000)) {
-    System.out.println(s.timeUs() + "us " + s.value());
-}
-
-// How did it behave overall?
-TopicStats stats = r.stats("drive/power");
-stats.publishCount();
-stats.averageRateHz();
-stats.min();     // Optional<Double>, empty for non-numeric topics
-stats.max();
-stats.mean();
+```bash
+engram inspect match.engram                       # OpMode, duration, topics, rates, completeness
+engram topics  match.engram                       # every topic with its declared type
+engram query   match.engram --topic drive/power   # samples, with count/rate/min/max/mean up top
 ```
 
-`valueAt` returns the newest publish **at or before** the given time — the same
-"latest value" semantics Synapse itself uses.
+To see what a topic did in a window, bound the query; samples come back in time
+order, bounds inclusive:
 
-An unknown topic name throws `IllegalArgumentException` rather than returning
-empty, so a typo is not mistaken for "nothing was recorded".
+```bash
+engram query match.engram --topic drive/power --from 10000000 --to 13000000
+```
+
+The newest publish **at or before** a moment is the last sample such a bounded
+query returns — the same "latest value" semantics Synapse itself uses.
+
+An unknown topic name is an error (exit 2), not an empty result, so a typo is
+not mistaken for "nothing was recorded".
 
 ---
 
@@ -402,17 +394,6 @@ engram inspect match.engram \
 loop can act on it without parsing prose. Without `--strict`, `inspect` still
 exits `0` — a crashed recording is data to be read, not an error to be refused.
 
-From Java:
-
-```java
-CaptureReport report = recording.captureReport(Arrays.asList("sensor/odom-left"));
-if (!report.isComplete()) {
-    for (CaptureReport.Finding f : report.findings()) {
-        System.out.println(f.code() + " " + f.topics());
-    }
-}
-```
-
 `engram export --format json` carries the same verdict in a `capture` object, so
 a web visualizer does not have to reimplement any of it.
 
@@ -420,9 +401,15 @@ a web visualizer does not have to reimplement any of it.
 
 ## Command line
 
-```bash
-JAR=engram-replay/build/libs/engram-replay-*-all.jar
+Install the CLI from this repo (a single static binary — no JRE):
 
+```bash
+go install github.com/IamCoder18/engram/engram-cli/cmd/engram@latest
+```
+
+Then, with `engram` on your `PATH`:
+
+```bash
 engram inspect match.engram                    # summary, completeness, topics, rates
 engram inspect match.engram --strict           # exit 3 if anything is missing
 engram inspect match.engram --expect-topic sensor/odom-left
@@ -524,8 +511,7 @@ Full Javadoc is in the published `-javadoc.jar` artifacts. The entry points:
 | `RecorderStats` | Publishes, drops, unencodable values, bytes, failure. |
 | `OutputLocation` | Directory resolution and filename generation. |
 | `CaptureStrategies` | Strategy selection; `isPublishListenerAvailable()`. |
-| `EngramRecordingReader` | Load a file into an `EngramRecording`. |
-| `EngramRecording` | Queries: samples, `valueAt`, `stats`, lifecycle. |
-| `TopicInfo` / `Sample` / `TopicStats` | Per-topic detail. |
-| `JsonExporter` / `NdjsonExporter` / `CsvExporter` | Conversion. |
-| `cli.Main` | The `engram` command. |
+
+Reading and exporting recordings is the Go `engram` CLI in `engram-cli/`
+(leaving aside the wire format itself, `engram-proto`); there is no published
+Java reader API.

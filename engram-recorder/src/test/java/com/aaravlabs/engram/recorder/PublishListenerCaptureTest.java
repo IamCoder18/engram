@@ -1,7 +1,5 @@
 package com.aaravlabs.engram.recorder;
 
-import com.aaravlabs.engram.replay.EngramRecording;
-import com.aaravlabs.engram.replay.EngramRecordingReader;
 import com.aaravlabs.synapse.Orchestrator;
 import com.aaravlabs.synapse.PublishListener;
 import org.junit.jupiter.api.AfterEach;
@@ -97,7 +95,7 @@ class PublishListenerCaptureTest {
             session.close();
         }
 
-        EngramRecording recording = EngramRecordingReader.read(new File(out, "hooked.engram"));
+        RecordedFile recording = RecordedFile.read(new File(out, "hooked.engram"));
 
         assertEquals(0.5, (Double) recording.valueAt("drive/power", Long.MAX_VALUE).orElseThrow());
         assertEquals(Boolean.TRUE, recording.valueAt("g1/a", Long.MAX_VALUE).orElseThrow());
@@ -120,7 +118,7 @@ class PublishListenerCaptureTest {
             session.close();
         }
 
-        EngramRecording recording = EngramRecordingReader.read(new File(out, "timed.engram"));
+        RecordedFile recording = RecordedFile.read(new File(out, "timed.engram"));
         List<Long> times = new ArrayList<>();
         recording.samples("ramp").forEach(s -> times.add(s.timeUs()));
 
@@ -145,7 +143,7 @@ class PublishListenerCaptureTest {
         assertTrue(hook.listeners.isEmpty(), "close() must remove the listener");
         assertEquals(1, hook.publishCount, "the listener fires only while attached");
 
-        EngramRecording recording = EngramRecordingReader.read(new File(out, "detach.engram"));
+        RecordedFile recording = RecordedFile.read(new File(out, "detach.engram"));
         assertTrue(recording.topic("before").isPresent());
         assertFalse(recording.topic("after").isPresent());
     }
@@ -238,7 +236,7 @@ class PublishListenerCaptureTest {
             session.close();
         }
 
-        EngramRecording recording = EngramRecordingReader.read(session.file());
+        RecordedFile recording = RecordedFile.read(session.file());
         assertEquals(6 * 500, recording.topic("shared").orElseThrow().publishCount(),
                 "no publish may be lost through the proxy");
     }

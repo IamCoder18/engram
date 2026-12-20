@@ -1,8 +1,5 @@
 package com.aaravlabs.engram.recorder;
 
-import com.aaravlabs.engram.replay.EngramRecording;
-import com.aaravlabs.engram.replay.EngramRecordingReader;
-import com.aaravlabs.engram.replay.TopicInfo;
 import com.aaravlabs.synapse.Orchestrator;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.BeforeEach;
@@ -246,7 +243,7 @@ class MatchLengthSoakTest {
                         + " us budget, which suggests the publish path is doing real work");
 
         // ---- the file, read back through the production reader ------------
-        EngramRecording recording = EngramRecordingReader.read(file);
+        RecordedFile recording = RecordedFile.read(file);
         assertFalse(recording.isTruncated(), "the run finished cleanly, so the file must be whole");
         assertEquals("Soak", recording.opModeName());
         assertTrue(recording.captureReport().isComplete(),
@@ -452,9 +449,9 @@ class MatchLengthSoakTest {
         return rt.totalMemory() - rt.freeMemory();
     }
 
-    private static long totalPublishes(EngramRecording recording) {
+    private static long totalPublishes(RecordedFile recording) {
         long sum = 0L;
-        for (TopicInfo t : recording.topics()) {
+        for (RecordedFile.Topic t : recording.topics()) {
             sum += t.publishCount();
         }
         return sum;
