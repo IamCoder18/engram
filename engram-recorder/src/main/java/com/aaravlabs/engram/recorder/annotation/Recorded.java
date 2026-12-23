@@ -77,4 +77,14 @@ public @interface Recorded {
      * into "kept more than asked for" rather than "no recordings at all".
      */
     int retentionMinRetained() default com.aaravlabs.engram.recorder.RetentionPolicy.DEFAULT_MIN_RETAINED;
+
+    /**
+     * Whether to serve recorded runs from the robot over HTTP (the on-robot
+     * web UI). On by default; set false to opt out, e.g. on a competition
+     * robot. See {@code RecorderConfig#webServerPort()}.
+     */
+    boolean webServerEnabled() default true;
+
+    /** Port for the on-robot web server; used only when {@link #webServerEnabled()}. */
+    int webServerPort() default com.aaravlabs.engram.recorder.RecorderConfig.DEFAULT_WEB_SERVER_PORT;
 }

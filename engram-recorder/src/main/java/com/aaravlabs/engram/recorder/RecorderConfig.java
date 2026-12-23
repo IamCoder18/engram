@@ -7,6 +7,12 @@ package com.aaravlabs.engram.recorder;
  * gamepads plus a handful of sensor topics produces roughly 5 MB on disk, and
  * the synchronous cost per publish is a few microseconds.
  *
+ * <p>The on-robot web server is <b>on by default</b> (see
+ * {@link #webServerPort()}): it costs one blocked accept thread until
+ * somebody connects. Opt out with {@code withWebServerPort(0)} or
+ * {@code withWebServerEnabled(false)} -- e.g. for a competition robot where
+ * an open port on the field network is unwelcome.
+ *
  * <p>{@link #retention()} defaults to {@link RetentionPolicy#disabled()}, so an
  * unconfigured recorder never deletes anything. Retention is opt-in on purpose:
  * a recorder that quietly removes files from a team member's robot is a worse
@@ -21,12 +27,19 @@ public final class RecorderConfig {
     /** Default number of queued events that forces an immediate flush. */
     public static final int DEFAULT_MAX_EVENTS_PER_FLUSH = 500;
 
+    /**
+     * Default port for the on-robot web server: 36472, "ENGRA" on a phone
+     * keypad -- and deliberately not 8080, which other robot tools squat on.
+     */
+    public static final int DEFAULT_WEB_SERVER_PORT = 36472;
+
     private final long flushIntervalMs;
     private final int maxEventsPerFlush;
     private final ValueCodec[] codecs;
     private final boolean javaSerializationFallback;
     private final RecorderLog log;
     private final RetentionPolicy retention;
+    private final int webServerPort;
 
     private RecorderConfig(Builder b) {
         this.flushIntervalMs = b.flushIntervalMs;
@@ -35,6 +48,7 @@ public final class RecorderConfig {
         this.javaSerializationFallback = b.javaSerializationFallback;
         this.log = b.log;
         this.retention = b.retention;
+        this.webServerPort = b.webServerPort;
     }
 
     public static Builder builder() {
@@ -77,6 +91,26 @@ public final class RecorderConfig {
         return retention;
     }
 
+    /**
+     * Port for the on-robot web server, or 0 when it is disabled.
+     *
+     * <p>On by default ({@link #DEFAULT_WEB_SERVER_PORT}): starting a session
+     * lazily starts the process-wide server for the recording directory, and
+     * it stays up after the session closes so finished runs remain browsable.
+     * Opt out with {@link Builder#withWebServerPort(int) withWebServerPort(0)}
+     * or {@link Builder#withWebServerEnabled(boolean) withWebServerEnabled(false)}.
+     * A server that fails to start (e.g. the port is taken) never fails the
+     * recording.
+     */
+    public int webServerPort() {
+        return webServerPort;
+    }
+
+    /** Whether the on-robot web server is enabled. True by default; see {@link #webServerPort()}. */
+    public boolean isWebServerEnabled() {
+        return webServerPort > 0;
+    }
+
     RecorderLog log() {
         return log;
     }
@@ -90,6 +124,7 @@ public final class RecorderConfig {
         private boolean javaSerializationFallback;
         private RecorderLog log = RecorderLog.SILENT;
         private RetentionPolicy retention = RetentionPolicy.disabled();
+        private int webServerPort = DEFAULT_WEB_SERVER_PORT;
 
         private Builder() {
         }
@@ -152,6 +187,34 @@ public final class RecorderConfig {
          */
         public Builder withRetention(RetentionPolicy retention) {
             this.retention = retention == null ? RetentionPolicy.disabled() : retention;
+            return this;
+        }
+
+        /**
+         * Sets the on-robot web server port. 0 disables the server (opt out);
+         * any other value enables it on that port (36472 by default). 0 is
+         * also the value {@code withWebServerEnabled(false)} produces.
+         *
+         * @throws IllegalArgumentException if not in 0..65535
+         */
+        public Builder withWebServerPort(int port) {
+            if (port < 0 || port > 65535) {
+                throw new IllegalArgumentException("web server port must be in 0..65535, got " + port);
+            }
+            this.webServerPort = port;
+            return this;
+        }
+
+        /**
+         * Enables or disables the on-robot web server. Enabled by default;
+         * {@code false} is the opt-out (equivalent to
+         * {@code withWebServerPort(0)}). Enabling after an explicit port was
+         * set on this builder restores that port (or the default).
+         */
+        public Builder withWebServerEnabled(boolean enabled) {
+            this.webServerPort = enabled
+                    ? (this.webServerPort > 0 ? this.webServerPort : DEFAULT_WEB_SERVER_PORT)
+                    : 0;
             return this;
         }
 

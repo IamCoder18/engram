@@ -7,6 +7,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.3.0] — 2026-12-23
+
+### Added
+
+**On-robot web server.** `EngramWebServer` serves the recording inspector
+from the Robot Controller itself (`http://<robot>:36472/` by default): a
+lightweight listing of the recording directory, multi-recording selection
+with the same charts/downsampling/CSV export as desktop `engram serve`, and
+a Live mode that tails the in-progress recording over Server-Sent Events.
+It is on by default (one blocked accept thread until somebody connects,
+bounded workers, at most two parsed recordings cached), is process-lifetime
+so finished runs stay browsable after an OpMode ends, and never fails a
+recording if it cannot start. Opt out with
+`RecorderConfig.withWebServerPort(0)` / `withWebServerEnabled(false)` (or
+`@Recorded(webServerEnabled = false)`), or move it with
+`withWebServerPort(<port>)`. `EngramSession.webServer()` exposes the running
+instance, or null when opted out.
+
 ## [0.2.0] — 2026-12-23
 
 ### Added

@@ -1,6 +1,7 @@
 package com.aaravlabs.engram.recorder;
 
 import com.aaravlabs.engram.recorder.annotation.Recorded;
+import com.aaravlabs.engram.recorder.web.EngramWebServer;
 import com.aaravlabs.synapse.Orchestrator;
 import com.aaravlabs.synapse.ftc.BulkReader;
 import com.aaravlabs.synapse.ftc.HardwareView;
@@ -55,6 +56,7 @@ public final class EngramSession implements AutoCloseable {
     private final Orchestrator effectiveOrchestrator;
     private final OutputLocation location;
     private final RecorderConfig config;
+    private final EngramWebServer webServer;
     private final java.util.concurrent.atomic.AtomicReference<PruneResult> lastPrune =
             new java.util.concurrent.atomic.AtomicReference<>();
     private final java.util.concurrent.atomic.AtomicLong prunePasses =
@@ -67,12 +69,14 @@ public final class EngramSession implements AutoCloseable {
                           Orchestrator effectiveOrchestrator,
                           OutputLocation location,
                           RecorderConfig config,
-                          PruneResult initialPrune) {
+                          PruneResult initialPrune,
+                          EngramWebServer webServer) {
         this.recorder = recorder;
         this.strategy = strategy;
         this.effectiveOrchestrator = effectiveOrchestrator;
         this.location = location;
         this.config = config;
+        this.webServer = webServer;
         this.lastPrune.set(initialPrune);
         // The pass that ran before recording started counts as one: it is a pass
         // this session saw the results of, and a caller comparing counts across
@@ -101,6 +105,8 @@ public final class EngramSession implements AutoCloseable {
                         .withFlushIntervalMs(annotation.flushIntervalMs())
                         .withMaxEventsPerFlush(annotation.maxEventsPerFlush())
                         .withRetention(retentionFrom(annotation))
+                        .withWebServerPort(annotation != null && annotation.webServerEnabled()
+                                ? annotation.webServerPort() : 0)
                         .withLog(RecorderLog.stderr())
                         .build();
         String label = annotation != null && !annotation.label().isEmpty()
@@ -173,9 +179,25 @@ public final class EngramSession implements AutoCloseable {
             recorder.close();
             throw e;
         }
+        // On-robot web server: on by default, opt out with port 0. It is
+        // process-lifetime (close() only unregisters the live file), and any
+        // failure here -- port taken, no permission -- must never fail the
+        // recording, so it is contained like the retention pass above.
+        EngramWebServer webServer = null;
+        if (effectiveConfig.webServerPort() > 0) {
+            try {
+                webServer = EngramWebServer.ensureStarted(
+                        parent == null ? new File(".") : parent,
+                        effectiveConfig.webServerPort(), effectiveConfig.log());
+                webServer.setLiveFile(file);
+            } catch (Throwable t) {
+                effectiveConfig.log().warn("engram web server did not start: " + t);
+                webServer = null;
+            }
+        }
         return new EngramSession(recorder, strategy, strategy.orchestrator(),
                 parent == null ? OutputLocation.of(new File(".")) : OutputLocation.of(parent),
-                effectiveConfig, initialPrune);
+                effectiveConfig, initialPrune, webServer);
     }
 
     /**
@@ -215,6 +237,21 @@ public final class EngramSession implements AutoCloseable {
     /** The underlying recorder, for advanced use. */
     public Recorder recorder() {
         return recorder;
+    }
+
+    /**
+     * The on-robot web server for this session's recording directory, or null
+     * when it is disabled ({@code withWebServerPort(0)} /
+     * {@code @Recorded(webServerEnabled = false)}) or failed to start.
+     *
+     * <p>The server is process-lifetime and shared: {@link #close()} only
+     * unregisters this session's file as the live one, so finished runs stay
+     * browsable at {@code http://<robot>:<port>/} after the OpMode ends.
+     * Call {@link EngramWebServer#stop()} (or
+     * {@link EngramWebServer#stopShared()}) to shut it down explicitly.
+     */
+    public EngramWebServer webServer() {
+        return webServer;
     }
 
     /** The file being written. */
@@ -346,6 +383,11 @@ public final class EngramSession implements AutoCloseable {
         try {
             strategy.detach();
         } finally {
+            if (webServer != null) {
+                // Only unregister the live file; the server itself is
+                // process-lifetime so recordings stay browsable afterwards.
+                webServer.clearLiveFile(recorder.file());
+            }
             recorder.close();
             RetentionSweeper.shared().submit(config.retention(), location.directory(),
                     recorder.file(), config.log(), new java.util.function.Consumer<PruneResult>() {

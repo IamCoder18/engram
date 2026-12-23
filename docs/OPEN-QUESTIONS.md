@@ -152,8 +152,5 @@ changed values" would bound growth. **Unimplemented; not currently needed.**
 - **Replaying OpMode or Node code.** Replay is data analysis, not simulation.
   Re-executing robot logic against recorded sensor data would need hardware
   mocking and determinism guarantees that would cost far more than the value.
-- **A real-time dashboard on the robot.** The RC's CPU and storage are better
-  spent on the match. Recording is cheap; analysis happens afterwards on a
-  laptop.
 - **Sampling at record time by default.** Silent data loss is worse than a large
   file.

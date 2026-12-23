@@ -1,0 +1,799 @@
+<!doctype html>
+<html lang="en" data-theme="dark">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Engram — recording inspector</title>
+<style>
+:root{
+  --bg:#0f1419; --panel:#171e26; --panel2:#1d2632; --border:#2b3847;
+  --text:#dbe6f2; --muted:#8ba3bc; --accent:#4db2ff; --good:#3fb96f; --bad:#e5534b; --warn:#e0a83c;
+  --input:#0c1219; --hover:#223044;
+}
+[data-theme="light"]{
+  --bg:#f4f6f9; --panel:#ffffff; --panel2:#eef2f7; --border:#cfd9e4;
+  --text:#14202e; --muted:#5b7187; --accent:#0b6fce; --input:#ffffff; --hover:#e3ecf6;
+}
+*{box-sizing:border-box}
+body{margin:0;font:14px/1.45 system-ui,-apple-system,"Segoe UI",sans-serif;background:var(--bg);color:var(--text)}
+a{color:var(--accent)}
+button,select,input[type=text],input[type=number]{background:var(--input);color:var(--text);border:1px solid var(--border);border-radius:6px;padding:5px 8px;font:inherit}
+button{cursor:pointer;background:var(--panel2)}
+button:hover{background:var(--hover)}
+.topbar{display:flex;flex-wrap:wrap;gap:10px;align-items:center;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--border);position:sticky;top:0;z-index:10}
+.topbar h1{font-size:17px;margin:0}
+.topbar .sub{color:var(--muted);font-size:12px}
+.chip{display:inline-flex;gap:6px;align-items:center;border:1px solid var(--border);border-radius:999px;padding:3px 10px;background:var(--panel2)}
+.chip.off{opacity:.45}
+.dot{width:10px;height:10px;border-radius:50%;flex:none}
+.layout{display:grid;grid-template-columns:320px 1fr;min-height:calc(100vh - 52px)}
+aside{background:var(--panel);border-right:1px solid var(--border);padding:12px;overflow-y:auto;max-height:calc(100vh - 52px);position:sticky;top:52px}
+main{padding:14px;min-width:0}
+.card{background:var(--panel);border:1px solid var(--border);border-radius:10px;padding:10px 12px;margin-bottom:12px}
+.card h2{font-size:13px;margin:2px 0 8px;color:var(--muted);text-transform:uppercase;letter-spacing:.06em}
+.rec{border:1px solid var(--border);border-radius:8px;padding:8px;margin-bottom:10px;background:var(--panel2)}
+.rec h3{margin:0 0 2px;font-size:13px;display:flex;gap:6px;align-items:center}
+.badge{font-size:11px;border-radius:999px;padding:1px 7px;border:1px solid}
+.badge.ok{color:var(--good);border-color:var(--good)}
+.badge.bad{color:var(--bad);border-color:var(--bad)}
+.badge.warn{color:var(--warn);border-color:var(--warn)}
+.meta{color:var(--muted);font-size:12px}
+.finding{color:var(--warn);font-size:12px;margin-top:4px}
+.topic{display:flex;gap:6px;align-items:center;padding:2px 4px;border-radius:5px;cursor:pointer}
+.topic:hover{background:var(--hover)}
+.topic .kind{margin-left:auto;color:var(--muted);font-size:11px}
+.topic .swatch{width:9px;height:9px;border-radius:2px;flex:none}
+.toolbar{display:flex;flex-wrap:wrap;gap:10px 16px;align-items:end}
+.toolbar label{display:flex;flex-direction:column;gap:3px;font-size:12px;color:var(--muted)}
+.toolbar .check{flex-direction:row;align-items:center;gap:5px;color:var(--text);font-size:13px}
+.toolbar input[type=range]{width:150px}
+.panel-head{display:flex;gap:8px;align-items:center;flex-wrap:wrap;margin-bottom:4px}
+.panel-head .t{font-weight:600}
+.panel-head .sp{flex:1}
+canvas.chart{width:100%;display:block;background:var(--panel);border:1px solid var(--border);border-radius:8px;cursor:crosshair;touch-action:none}
+.readout{font-family:ui-monospace,Menlo,Consolas,monospace;font-size:12px;color:var(--muted);min-height:20px}
+table{border-collapse:collapse;width:100%;font-size:12.5px}
+th,td{border-bottom:1px solid var(--border);padding:5px 7px;text-align:right;font-variant-numeric:tabular-nums}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--muted);font-weight:600}
+.kbd{border:1px solid var(--border);border-bottom-width:2px;border-radius:4px;padding:0 4px;font-size:11px}
+.hint{color:var(--muted);font-size:12px;margin-top:6px}
+.empty{border:1px dashed var(--border);border-radius:10px;padding:28px;text-align:center;color:var(--muted)}
+input[type=search]{width:100%}
+@media (max-width:900px){.layout{grid-template-columns:1fr}aside{position:static;max-height:none;border-right:none;border-bottom:1px solid var(--border)}}
+</style>
+</head>
+<body>
+<header class="topbar">
+  <div>
+    <h1>Engram inspector</h1>
+    <div class="sub">Drag on a chart to zoom the time window · double-click resets · <span class="kbd">/</span> searches topics</div>
+  </div>
+  <span style="flex:1"></span>
+  <div id="recChips" style="display:flex;gap:8px;flex-wrap:wrap"></div>
+  <label class="sub">Theme
+    <select id="themeSel"><option value="dark">Dark</option><option value="light">Light</option></select>
+  </label>
+  <button id="resetView" title="Reset time window to full range">Reset view</button>
+</header>
+
+<div class="layout">
+  <aside>
+    <div class="card">
+      <h2>Recordings</h2>
+      <div id="recPicker" class="meta">Loading recordings…</div>
+      <div style="display:flex;gap:8px;align-items:center;margin-top:10px;flex-wrap:wrap">
+        <button id="liveBtn" type="button">▶ Live</button>
+        <span id="liveState" class="meta">Stream the recording in progress (if any).</span>
+      </div>
+    </div>
+    <div class="card">
+      <h2>Topics</h2>
+      <input type="search" id="topicSearch" placeholder="Filter topics…  ( / )">
+      <div style="display:flex;gap:8px;align-items:center;margin:8px 0;flex-wrap:wrap">
+        <label><input type="checkbox" id="numericOnly"> numeric/bool only</label>
+        <button id="selAll" type="button">All</button>
+        <button id="selNone" type="button">None</button>
+        <button id="selSame" type="button" title="Select the first recording's topics in every recording that has them">Match across files</button>
+      </div>
+      <div id="topicTree"></div>
+    </div>
+    <div class="card"><h2>About</h2><div class="meta" id="about"></div></div>
+  </aside>
+
+  <main>
+    <section class="card toolbar" aria-label="Chart controls">
+      <label>Chart type
+        <select id="chartType">
+          <option value="line">Line</option><option value="step">Step</option>
+          <option value="points">Points</option><option value="area">Area fill</option>
+        </select></label>
+      <label>Layout
+        <select id="layout">
+          <option value="stacked">Panels (one per series)</option>
+          <option value="overlay">Overlay everything</option>
+          <option value="byTopic">Overlay by topic (across files)</option>
+          <option value="byFile">Overlay by file</option>
+        </select></label>
+      <label class="check"><input type="checkbox" id="normalize"> Normalize each series</label>
+      <label class="check"><input type="checkbox" id="showGrid" checked> Grid</label>
+      <label class="check"><input type="checkbox" id="showLegend" checked> Legend</label>
+      <label class="check"><input type="checkbox" id="showMarkers" checked> Init/Start/Stop markers</label>
+      <label>Panel height <input type="range" id="heightRange" min="120" max="560" step="10" value="260"><span id="heightVal"></span></label>
+      <label>Downsample
+        <select id="dsMethod"><option value="minmax">Min/max (keeps spikes)</option><option value="lttb">LTTB</option><option value="mean">Mean</option><option value="none">None</option></select></label>
+      <label>Max points
+        <select id="dsMax"><option>500</option><option selected>2000</option><option>8000</option><option>20000</option></select></label>
+      <label>Align timelines
+        <select id="align"><option value="none">Recording start (raw)</option><option value="init">INIT</option><option value="start">START</option></select></label>
+      <label>Y min <input type="number" id="yMin" placeholder="auto" style="width:90px"></label>
+      <label>Y max <input type="number" id="yMax" placeholder="auto" style="width:90px"></label>
+    </section>
+
+    <section class="card toolbar" aria-label="Time window">
+      <label>From (s) <input type="number" id="fromSec" step="0.1" style="width:100px"></label>
+      <input type="range" id="fromRange" min="0" max="100" step="0.1" style="flex:1;min-width:140px" aria-label="Window start">
+      <label>To (s) <input type="number" id="toSec" step="0.1" style="width:100px"></label>
+      <input type="range" id="toRange" min="0" max="100" step="0.1" style="flex:1;min-width:140px" aria-label="Window end">
+      <button id="fullWin" type="button">Full range</button>
+      <button id="activeWin" type="button" title="INIT..STOP of the first visible recording">Active segment</button>
+      <span class="meta" id="winLabel"></span>
+    </section>
+
+    <div class="readout" id="readout">Hover a chart to read values at a shared cursor.</div>
+    <div id="charts"></div>
+
+    <section class="card">
+      <h2>Series statistics (current window)</h2>
+      <div style="overflow-x:auto"><table id="statsTable">
+        <thead><tr><th>Series</th><th>Samples</th><th>Min</th><th>Max</th><th>Mean</th><th>First (s)</th><th>Last (s)</th><th></th></tr></thead>
+        <tbody></tbody>
+      </table></div>
+      <p class="hint">CSV links export that series over the current window and alignment. PNG buttons on each panel save that chart.</p>
+    </section>
+  </main>
+</div>
+
+<script>
+"use strict";
+const $ = id => document.getElementById(id);
+const PALETTE = ["#4db2ff","#ffb84d","#3fb96f","#ff6b81","#b48cff","#4dd0c4","#f2e14c","#ff8a5c","#7aa8ff","#c0ca33","#f48fb1","#a1887f","#90a4ae","#ffd54f","#81c784","#e57373"];
+const fmtG = v => (v==null||!isFinite(v)) ? "—" : (Math.abs(v)>=1000|| (v!==0&&Math.abs(v)<0.001) ? v.toExponential(3) : String(Math.round(v*1e4)/1e4));
+const fmtS = us => (us/1e6).toFixed(2)+"s";
+
+let STATE = null;              // /api/state
+let ALL_RECS = [];             // /api/recordings (lightweight list)
+let chosenRecs = new Set();    // recording ids loaded into STATE
+let liveES = null;             // EventSource for /api/live, or null
+let recVisible = new Set();    // rec ids shown
+let selected = new Set();      // "recId\ttopic"
+let seriesData = new Map();    // key -> series JSON (+ recId, topic, color)
+let colorOf = new Map();       // key -> color, stable-ish
+let hoverT = null;             // microseconds, displayed (aligned) domain
+let drag = null;               // {panel, x0, x1, t0, t1}
+let domain = {lo:0, hi:1};     // microseconds, aligned domain for current align
+let win = {from:null, to:null};// microseconds or null=full
+let fetchTimer = null, rafPending = false;
+
+const prefs = {
+  chartType:"line", layout:"stacked", normalize:false, grid:true, legend:true, markers:true,
+  height:260, dsMethod:"minmax", dsMax:2000, align:"none", theme:"dark", yMin:"", yMax:"", numericOnly:false
+};
+
+function seriesKey(recId, topic){ return recId+"\t"+topic; }
+function parseKey(k){ const i=k.indexOf("\t"); return {recId:k.slice(0,i), topic:k.slice(i+1)}; }
+function colorFor(key){
+  if(!colorOf.has(key)){
+    let n=0; for(const c of colorOf.values()) n++;
+    colorOf.set(key, PALETTE[n % PALETTE.length]);
+  }
+  return colorOf.get(key);
+}
+function recById(id){ return STATE.recordings.find(r=>r.id===id); }
+function shiftOf(rec){
+  const a = prefs.align;
+  if(a==="init" && rec.initUs>=0) return rec.initUs;
+  if(a==="start"){ if(rec.startUs>=0) return rec.startUs; if(rec.initUs>=0) return rec.initUs; }
+  return 0;
+}
+function computeDomain(){
+  let lo=Infinity, hi=-Infinity;
+  for(const r of STATE.recordings){
+    if(!recVisible.has(r.id)) continue;
+    const sh=shiftOf(r);
+    const end = r.stopUs>=0 ? r.stopUs : (r.durationUs>=0 ? r.initUs+r.durationUs : 0);
+    lo=Math.min(lo, 0-sh); hi=Math.max(hi, end-sh);
+  }
+  if(!isFinite(lo)){ lo=0; hi=1; }
+  if(hi<=lo) hi=lo+1;
+  domain={lo,hi};
+  if(win.from==null||win.to==null){ win={from:lo,to:hi}; }
+  win.from=Math.max(domain.lo, Math.min(win.from, domain.hi));
+  win.to=Math.max(domain.lo, Math.min(win.to, domain.hi));
+  if(win.to<=win.from) win={from:domain.lo,to:domain.hi};
+  syncWindowInputs();
+}
+function syncWindowInputs(){
+  const toSec = us => Math.round(us/100000)/10;
+  $("fromSec").value = toSec(win.from); $("toSec").value = toSec(win.to);
+  const span = domain.hi-domain.lo || 1;
+  $("fromRange").min=toSec(domain.lo); $("fromRange").max=toSec(domain.hi); $("fromRange").value=toSec(win.from);
+  $("toRange").min=toSec(domain.lo); $("toRange").max=toSec(domain.hi); $("toRange").value=toSec(win.to);
+  $("winLabel").textContent = fmtS(win.from)+" … "+fmtS(win.to)+" of "+fmtS(domain.lo)+" … "+fmtS(domain.hi);
+}
+
+function saveState(){
+  try{
+    const data={selected:[...selected], recVisible:[...recVisible], chosenRecs:[...chosenRecs], prefs, win};
+    localStorage.setItem("engram-ui", JSON.stringify(data));
+    location.hash = encodeURIComponent(JSON.stringify(data));
+  }catch(e){}
+}
+function loadState(){
+  let raw=null;
+  if(location.hash.length>1){ try{ raw=JSON.parse(decodeURIComponent(location.hash.slice(1))); }catch(e){} }
+  if(!raw){ try{ raw=JSON.parse(localStorage.getItem("engram-ui")); }catch(e){} }
+  if(raw && raw.prefs) Object.assign(prefs, raw.prefs);
+  return raw;
+}
+
+function applyPrefsToControls(){
+  $("themeSel").value=prefs.theme; document.documentElement.dataset.theme=prefs.theme;
+  $("chartType").value=prefs.chartType; $("layout").value=prefs.layout;
+  $("normalize").checked=prefs.normalize; $("showGrid").checked=prefs.grid;
+  $("showLegend").checked=prefs.legend; $("showMarkers").checked=prefs.markers;
+  $("heightRange").value=prefs.height; $("heightVal").textContent=prefs.height+"px";
+  $("dsMethod").value=prefs.dsMethod; $("dsMax").value=String(prefs.dsMax);
+  $("align").value=prefs.align; $("yMin").value=prefs.yMin; $("yMax").value=prefs.yMax;
+  $("numericOnly").checked=prefs.numericOnly;
+}
+
+async function loadChosenState(){
+  const params=new URLSearchParams();
+  for(const id of chosenRecs) params.append("rec", id);
+  const qs=params.toString();
+  const res = await fetch("/api/state"+(qs ? "?"+qs : ""));
+  STATE = await res.json();
+  recVisible = new Set(STATE.recordings.map(r=>r.id));
+}
+
+function buildRecPicker(){
+  const box=$("recPicker"); box.innerHTML="";
+  if(!ALL_RECS.length){ box.textContent="No recordings on this robot yet."; return; }
+  for(const r of ALL_RECS){
+    const row=document.createElement("label"); row.className="topic";
+    const cb=document.createElement("input"); cb.type="checkbox"; cb.checked=chosenRecs.has(r.id);
+    cb.onchange=async ()=>{
+      cb.checked ? chosenRecs.add(r.id) : chosenRecs.delete(r.id);
+      stopLive();
+      win={from:null,to:null};
+      await loadChosenState();
+      selectDefault();
+      buildRecChips(); buildTopicTree(); buildAbout(); buildLiveButton();
+      computeDomain(); saveState(); await refreshSeries();
+    };
+    const nm=document.createElement("span"); nm.textContent=r.label;
+    nm.title=`${r.opMode} · ${(r.sizeBytes/1048576).toFixed(2)} MB · ${new Date(r.startEpochMs||r.modifiedMs).toLocaleString()}`;
+    const kd=document.createElement("span"); kd.className="kind";
+    kd.textContent=r.live ? "LIVE" : (r.sizeBytes/1048576).toFixed(1)+" MB";
+    row.append(cb,nm,kd); box.appendChild(row);
+  }
+}
+
+function buildLiveButton(){
+  const live = STATE && STATE.recordings.find(r=>r.live);
+  $("liveBtn").disabled = !live && !liveES;
+  $("liveBtn").textContent = liveES ? "■ Stop live" : "▶ Live";
+  if(!liveES) $("liveState").textContent = live ? "Streaming available for "+live.label : "No recording in progress.";
+}
+
+function stopLive(){
+  if(liveES){ liveES.close(); liveES=null; }
+  buildLiveButton();
+}
+
+function applyLiveBatch(batch){
+  const rec=recById(batch.rec); if(!rec) return;
+  const sh=shiftOf(rec);
+  let maxT=null, touched=false;
+  for(const e of batch.events||[]){
+    if(e.type==="publish" && e.v!=null){
+      const s=seriesData.get(seriesKey(batch.rec, e.topic));
+      if(s && s.data){
+        if(!s.data.points) s.data.points=[];
+        const t=e.t-sh;
+        s.data.points.push({t, v:e.v});
+        if(s.data.min==null || e.v<s.data.min) s.data.min=e.v;
+        if(s.data.max==null || e.v>s.data.max) s.data.max=e.v;
+        s.data.totalInWindow=(s.data.totalInWindow||0)+1;
+        if(maxT==null || t>maxT) maxT=t;
+        touched=true;
+      }
+    } else if(e.type==="lifecycle"){
+      if(e.event==="start") rec.startUs=e.t;
+      if(e.event==="stop"){ rec.stopUs=e.t; }
+      touched=true;
+    }
+  }
+  if(touched){
+    if(maxT!=null){
+      domain.hi=Math.max(domain.hi, maxT);
+      if(win.to<maxT) win.to=maxT;
+      syncWindowInputs();
+    }
+    requestDraw();
+  }
+}
+
+function toggleLive(){
+  if(liveES){ stopLive(); return; }
+  const live = STATE.recordings.find(r=>r.live);
+  if(!live){ $("liveState").textContent="No live recording loaded — start an OpMode first."; return; }
+  stopLive();
+  // The stream replays from the start of the file; clear this recording's
+  // already-plotted points so history is not drawn twice.
+  for(const [k,s] of seriesData){
+    if(parseKey(k).recId===live.id && s.data){ s.data.points=[]; s.data.min=null; s.data.max=null; s.data.mean=null; }
+  }
+  liveES = new EventSource("/api/live?rec="+encodeURIComponent(live.id));
+  $("liveBtn").textContent="■ Stop live";
+  $("liveState").textContent="● streaming "+live.label+" …";
+  liveES.onmessage=ev=>{ try{ applyLiveBatch(JSON.parse(ev.data)); }catch(e){} };
+  liveES.onerror=()=>{ if(liveES) $("liveState").textContent="live connection lost — retrying…"; };
+}
+
+async function init(){
+  const saved = loadState();
+  applyPrefsToControls();
+  const listRes = await fetch("/api/recordings");
+  ALL_RECS = (await listRes.json()).recordings || [];
+  chosenRecs = new Set((saved && saved.chosenRecs ? saved.chosenRecs : [])
+    .filter(id=>ALL_RECS.some(r=>r.id===id)));
+  if(!chosenRecs.size && ALL_RECS.length) chosenRecs.add(ALL_RECS[0].id); // newest first
+  await loadChosenState();
+  recVisible = new Set(STATE.recordings.map(r=>r.id));
+  if(saved && saved.recVisible) recVisible = new Set(saved.recVisible.filter(id=>recById(id)));
+  if(saved && saved.win && saved.win.from!=null) win=saved.win;
+  // Default selection: first visible recording's numeric/bool topics, matched in other files.
+  selectDefault();
+  if(saved && saved.selected && saved.selected.length){
+    selected = new Set(saved.selected.filter(k=>{const p=parseKey(k); const r=recById(p.recId); return r && r.topics.some(t=>t.name===p.topic);}));
+    if(!selected.size) selectDefault();
+  }
+  buildRecPicker(); buildRecChips(); buildTopicTree(); buildAbout(); buildLiveButton();
+  computeDomain();
+  bindControls();
+  await refreshSeries();
+  window.addEventListener("resize", debounce(()=>drawAll(),150));
+}
+
+function selectDefault(){
+  selected = new Set();
+  const first = STATE.recordings.find(r=>recVisible.has(r.id)) || STATE.recordings[0];
+  if(!first) return;
+  for(const t of first.topics){
+    if(t.kind==="numeric"||t.kind==="bool"){
+      for(const r of STATE.recordings){
+        if(recVisible.has(r.id) && r.topics.some(x=>x.name===t.name)) selected.add(seriesKey(r.id,t.name));
+      }
+    }
+  }
+}
+
+function buildRecChips(){
+  const box=$("recChips"); box.innerHTML="";
+  STATE.recordings.forEach((r,i)=>{
+    const chip=document.createElement("button");
+    chip.className="chip"+(recVisible.has(r.id)?"":" off");
+    chip.innerHTML=`<span class="dot" style="background:${PALETTE[i%PALETTE.length]}"></span><span>${escapeHtml(r.label)}</span>`;
+    chip.title="Toggle recording; color matches its panel markers";
+    chip.onclick=()=>{
+      recVisible.has(r.id)?recVisible.delete(r.id):recVisible.add(r.id);
+      win={from:null,to:null};
+      chip.classList.toggle("off", !recVisible.has(r.id));
+      computeDomain(); buildTopicTree(); saveState(); refreshSeries();
+    };
+    box.appendChild(chip);
+  });
+}
+
+function buildAbout(){
+  $("about").innerHTML = STATE.recordings.map(r=>{
+    const findings = r.capture.findings.map(f=>`<div class="finding">${escapeHtml(f.code)}: ${escapeHtml(f.message)}${f.topics.length?" — "+escapeHtml(f.topics.join(", ")):""}</div>`).join("");
+    return `<div style="margin-bottom:8px"><b>${escapeHtml(r.label)}</b> — ${escapeHtml(r.opMode)}<br>
+      ${fmtS(r.durationUs)} · ${r.events} events · ${r.topics.length} topics ·
+      <span class="badge ${r.capture.complete?"ok":"bad"}">${r.capture.complete?"COMPLETE":"INCOMPLETE"}</span>
+      ${r.truncated?'<span class="badge warn">truncated</span>':''}${findings}</div>`;
+  }).join("");
+}
+
+function visibleTopics(){
+  const q=$("topicSearch").value.toLowerCase();
+  const out=[];
+  for(const r of STATE.recordings){
+    if(!recVisible.has(r.id)) continue;
+    for(const t of r.topics){
+      if(prefs.numericOnly && !(t.kind==="numeric"||t.kind==="bool")) continue;
+      if(q && !t.name.toLowerCase().includes(q)) continue;
+      out.push({rec:r, topic:t});
+    }
+  }
+  return out;
+}
+
+function buildTopicTree(){
+  const tree=$("topicTree"); tree.innerHTML="";
+  const items=visibleTopics();
+  const byRec=new Map();
+  for(const it of items){ if(!byRec.has(it.rec.id)) byRec.set(it.rec.id,[]); byRec.get(it.rec.id).push(it); }
+  for(const [recId,list] of byRec){
+    const rec=recById(recId);
+    const head=document.createElement("div");
+    head.innerHTML=`<div style="font-weight:600;margin:8px 0 4px">${escapeHtml(rec.label)} <span class="meta">${escapeHtml(rec.opMode)}</span></div>`;
+    tree.appendChild(head);
+    for(const {topic:t} of list){
+      const key=seriesKey(recId,t.name);
+      const row=document.createElement("label"); row.className="topic";
+      const cb=document.createElement("input"); cb.type="checkbox"; cb.checked=selected.has(key);
+      cb.onchange=()=>{ cb.checked?selected.add(key):selected.delete(key); saveState(); refreshSeries(); };
+      const sw=document.createElement("span"); sw.className="swatch"; sw.style.background=colorFor(key);
+      const nm=document.createElement("span"); nm.textContent=t.name; nm.title=`${t.javaType} · ${t.publishes} publishes · ${t.kind}`;
+      const kd=document.createElement("span"); kd.className="kind"; kd.textContent=t.kind==="numeric"||t.kind==="bool" ? fmtG(t.rateHz)+" Hz" : t.kind;
+      row.append(cb,sw,nm,kd); tree.appendChild(row);
+    }
+  }
+  if(!items.length) tree.innerHTML='<div class="meta">No topics match.</div>';
+}
+
+function selectedSeriesList(){
+  const out=[];
+  for(const key of selected){
+    const {recId,topic}=parseKey(key);
+    if(!recVisible.has(recId)) continue;
+    const rec=recById(recId); if(!rec) continue;
+    if(!rec.topics.some(t=>t.name===topic)) continue;
+    out.push({key, recId, topic, rec, color:colorFor(key)});
+  }
+  out.sort((a,b)=> a.topic.localeCompare(b.topic) || a.recId.localeCompare(b.recId));
+  return out;
+}
+
+function panelsFor(list){
+  if(!list.length) return [];
+  if(prefs.layout==="overlay") return [{title:"All series", items:list}];
+  if(prefs.layout==="byTopic"){
+    const m=new Map();
+    for(const s of list){ if(!m.has(s.topic)) m.set(s.topic,[]); m.get(s.topic).push(s); }
+    return [...m.entries()].sort((a,b)=>a[0].localeCompare(b[0])).map(([t,items])=>({title:t, items}));
+  }
+  if(prefs.layout==="byFile"){
+    const m=new Map();
+    for(const s of list){ if(!m.has(s.recId)) m.set(s.recId,[]); m.get(s.recId).push(s); }
+    return [...m.entries()].map(([id,items])=>({title:recById(id).label+" — "+recById(id).opMode, items}));
+  }
+  return list.map(s=>({title:`${s.rec.label} · ${s.topic}`, items:[s]}));
+}
+
+async function fetchSeries(s){
+  const params=new URLSearchParams({
+    rec:s.recId, topic:s.topic, align:prefs.align, method:prefs.dsMethod, max:String(prefs.dsMax),
+    from:String(Math.round(win.from)), to:String(Math.round(win.to))
+  });
+  const res=await fetch("/api/series?"+params);
+  if(!res.ok) throw new Error(await res.text());
+  const data=await res.json();
+  return {...s, data};
+}
+
+async function refreshSeries(){
+  computeDomain();
+  const list=selectedSeriesList();
+  if(!list.length){
+    seriesData=new Map();
+    $("charts").innerHTML='<div class="empty">Select at least one topic on the left.</div>';
+    renderStats([]); return;
+  }
+  try{
+    const results=await Promise.all(list.map(fetchSeries));
+    seriesData=new Map(results.map(r=>[r.key,r]));
+  }catch(e){
+    $("charts").innerHTML=`<div class="empty">Failed to load series: ${escapeHtml(e.message)}</div>`;
+    return;
+  }
+  buildPanels(); renderStats(list);
+}
+
+function buildPanels(){
+  const list=selectedSeriesList();
+  const panels=panelsFor(list);
+  const box=$("charts"); box.innerHTML="";
+  for(const p of panels){
+    const wrap=document.createElement("div"); wrap.className="card"; wrap.style.padding="8px 10px";
+    const head=document.createElement("div"); head.className="panel-head";
+    head.innerHTML=`<span class="t">${escapeHtml(p.title)}</span>`;
+    const sp=document.createElement("span"); sp.className="sp"; head.appendChild(sp);
+    const png=document.createElement("button"); png.textContent="⬇ PNG"; png.type="button";
+    wrap.appendChild(head);
+    const canvas=document.createElement("canvas"); canvas.className="chart"; canvas.dataset.title=p.title;
+    wrap.appendChild(head);
+    const data=p.items.map(s=>seriesData.get(s.key)).filter(Boolean);
+    attachCanvas(canvas, p, data);
+    png.onclick=()=>{ canvas.toBlob(b=>{ const a=document.createElement("a"); a.href=URL.createObjectURL(b); a.download=p.title.replace(/[^\w.-]+/g,"_")+".png"; a.click(); setTimeout(()=>URL.revokeObjectURL(a.href),2000); }); };
+    head.appendChild(png);
+    wrap.appendChild(canvas);
+    box.appendChild(wrap);
+  }
+  drawAll();
+}
+
+// ---- canvas drawing ----
+
+function cssVar(name){ return getComputedStyle(document.documentElement).getPropertyValue(name).trim(); }
+
+function panelYDomain(data){
+  let lo=Infinity, hi=-Infinity;
+  for(const s of data){
+    if(prefs.normalize){ lo=Math.min(lo,0); hi=Math.max(hi,1); continue; }
+    if(s.data.min!=null){ lo=Math.min(lo,s.data.min); hi=Math.max(hi,s.data.max); }
+  }
+  if(prefs.yMin!==""&&!isNaN(+prefs.yMin)) lo=+prefs.yMin;
+  if(prefs.yMax!==""&&!isNaN(+prefs.yMax)) hi=+prefs.yMax;
+  if(!isFinite(lo)){ lo=0; hi=1; }
+  if(hi<=lo){ const d=Math.abs(hi)*0.05||1; lo-=d; hi+=d; }
+  const pad=(hi-lo)*0.06; return {lo:lo-pad*(prefs.yMin===""?1:0), hi:hi+pad*(prefs.yMax===""?1:0)};
+}
+function valOf(s,v){
+  if(!prefs.normalize) return v;
+  const mn=s.data.min??0, mx=s.data.max??1;
+  return mx>mn ? (v-mn)/(mx-mn) : 0.5;
+}
+
+function drawPanel(canvas, panel, data){
+  const dpr=window.devicePixelRatio||1;
+  const W=canvas.clientWidth||800, H=prefs.height;
+  if(canvas.width!==Math.round(W*dpr)||canvas.height!==Math.round(H*dpr)){ canvas.width=W*dpr; canvas.height=H*dpr; }
+  canvas.style.height=H+"px";
+  const ctx=canvas.getContext("2d"); ctx.setTransform(dpr,0,0,dpr,0,0);
+  const css={text:cssVar("--text"), muted:cssVar("--muted"), border:cssVar("--border"), bg:cssVar("--panel")};
+  ctx.clearRect(0,0,W,H);
+  const L=64,R=14,T=10,B=26, pw=W-L-R, ph=H-T-B;
+  const x0=win.from, x1=win.to, span=x1-x0||1;
+  const X=t=>L+(t-x0)/span*pw;
+  const numeric=data.filter(s=>s.data.points&&s.data.points.length);
+  const yd=panelYDomain(numeric.length?numeric:data);
+  const Y=v=>T+(yd.hi-v)/(yd.hi-yd.lo)*ph;
+
+  ctx.font="11px ui-monospace,monospace"; ctx.textBaseline="middle";
+  // grid + y labels
+  ctx.strokeStyle=css.border; ctx.lineWidth=1; ctx.fillStyle=css.muted; ctx.textAlign="right";
+  for(let i=0;i<=4;i++){
+    const v=yd.lo+(yd.hi-yd.lo)*i/4, y=Y(v);
+    if(prefs.grid){ ctx.beginPath(); ctx.moveTo(L,y); ctx.lineTo(L+pw,y); ctx.stroke(); }
+    ctx.fillText(fmtG(v), L-6, y);
+  }
+  // x labels
+  ctx.textAlign="center";
+  for(let i=0;i<=4;i++){
+    const t=x0+span*i/4;
+    ctx.fillText((t/1e6).toFixed(1)+"s", X(t), H-B/2+2);
+  }
+  ctx.strokeStyle=css.muted; ctx.strokeRect(L,T,pw,ph);
+
+  // lifecycle markers
+  if(prefs.markers){
+    ctx.save(); ctx.setLineDash([4,3]); ctx.textAlign="left";
+    const evs=[["initUs","INIT","#3fb96f"],["startUs","START","#4db2ff"],["stopUs","STOP","#e5534b"]];
+    const seen=new Set();
+    for(const recId of new Set(data.map(s=>s.recId))){
+      const rec=recById(recId), sh=shiftOf(rec);
+      for(const [f,lab,col] of evs){
+        if(rec[f]<0) continue;
+        const t=rec[f]-sh, kk=lab+t;
+        if(t<x0||t>x1||seen.has(kk)) continue; seen.add(kk);
+        ctx.strokeStyle=col; ctx.beginPath(); ctx.moveTo(X(t),T); ctx.lineTo(X(t),T+ph); ctx.stroke();
+        ctx.fillStyle=col; ctx.fillText(lab, X(t)+3, T+8);
+      }
+    }
+    ctx.restore();
+  }
+
+  // non-numeric: publish-rate bars
+  const tickSeries=data.filter(s=>!s.data.points.length && s.data.ticks&&s.data.ticks.length);
+  if(tickSeries.length && !numeric.length){
+    const buckets=80, counts=new Array(buckets).fill(0);
+    for(const s of tickSeries) for(const t of s.data.ticks){
+      if(t<x0||t>x1) continue;
+      const c=Math.min(buckets-1, Math.floor((t-x0)/span*buckets)); counts[c]++;
+    }
+    const mx=Math.max(...counts,1);
+    ctx.fillStyle="#4db2ff";
+    counts.forEach((c,i)=>{ if(!c) return; const h=c/mx*ph; ctx.fillRect(L+i*pw/buckets+1, T+ph-h, pw/buckets-2, h); });
+    ctx.fillStyle=css.muted; ctx.textAlign="left";
+    ctx.fillText("publish rate (non-numeric topic)", L+6, T+10);
+  }
+
+  // series
+  for(const s of numeric){
+    const pts=s.data.points;
+    ctx.strokeStyle=s.color; ctx.fillStyle=s.color; ctx.lineWidth=1.6;
+    if(prefs.chartType==="points"){
+      ctx.beginPath();
+      for(const p of pts){ ctx.rect(X(p.t)-1.5, Y(valOf(s,p.v))-1.5, 3, 3); }
+      ctx.fill();
+    } else {
+      ctx.beginPath();
+      if(prefs.chartType==="area"){ ctx.moveTo(X(pts[0].t), Y(valOf(s,yd.lo))); }
+      pts.forEach((p,i)=>{
+        const x=X(p.t), y=Y(valOf(s,p.v));
+        if(i===0) ctx.moveTo(x,y);
+        else if(prefs.chartType==="step") ctx.lineTo(x, Y(valOf(s,pts[i-1].v))), ctx.lineTo(x,y);
+        else ctx.lineTo(x,y);
+      });
+      if(prefs.chartType==="area"){
+        const last=pts[pts.length-1];
+        ctx.lineTo(X(last.t), Y(valOf(s,yd.lo))); ctx.closePath();
+        ctx.globalAlpha=0.22; ctx.fill(); ctx.globalAlpha=1;
+        ctx.beginPath(); pts.forEach((p,i)=>{ const x=X(p.t),y=Y(valOf(s,p.v)); i?ctx.lineTo(x,y):ctx.moveTo(x,y); });
+      }
+      ctx.stroke();
+    }
+  }
+
+  // legend
+  if(prefs.legend && data.length>1){
+    ctx.textAlign="left"; let lx=L+8, ly=T+10;
+    ctx.font="11px system-ui,sans-serif";
+    for(const s of data){
+      const label=`${s.rec.label}: ${s.topic}`;
+      const wdt=ctx.measureText(label).width+22;
+      if(lx+wdt>L+pw){ lx=L+8; ly+=16; }
+      ctx.fillStyle=s.color; ctx.fillRect(lx,ly-4,10,3);
+      ctx.fillStyle=css.text; ctx.fillText(label, lx+14, ly);
+      lx+=wdt;
+    }
+    ctx.font="11px ui-monospace,monospace";
+  } else if(prefs.legend && data.length===1 && data[0].data.texts&&data[0].data.texts.length){
+    ctx.textAlign="left"; ctx.fillStyle=css.muted;
+    ctx.fillText("values: "+data[0].data.texts.join(", "), L+8, T+10);
+  }
+
+  // hover cursor
+  if(hoverT!=null && hoverT>=x0 && hoverT<=x1){
+    ctx.strokeStyle=css.text; ctx.lineWidth=1;
+    ctx.beginPath(); ctx.moveTo(X(hoverT),T); ctx.lineTo(X(hoverT),T+ph); ctx.stroke();
+    for(const s of numeric){
+      const v=nearestVal(s.data.points, hoverT);
+      if(v==null) continue;
+      ctx.fillStyle=s.color; ctx.beginPath(); ctx.arc(X(hoverT), Y(valOf(s,v)), 3.5, 0, 7); ctx.fill();
+    }
+  }
+  // drag selection
+  if(drag && drag.canvas===canvas){
+    ctx.fillStyle="rgba(77,178,255,.18)";
+    ctx.fillRect(Math.min(drag.x0,drag.x1), T, Math.abs(drag.x1-drag.x0), ph);
+  }
+  canvas._geom={L,R,T,B,pw,ph,x0,x1};
+}
+
+function nearestVal(pts,t){
+  if(!pts||!pts.length) return null;
+  let lo=0, hi=pts.length-1;
+  while(lo<hi){ const mid=(lo+hi)>>1; (pts[mid].t<t)?lo=mid+1:hi=mid; }
+  const cands=[pts[lo], pts[Math.max(0,lo-1)]].filter(Boolean);
+  cands.sort((a,b)=>Math.abs(a.t-t)-Math.abs(b.t-t));
+  return cands[0]?cands[0].v:null;
+}
+
+let panelDrawers=[];
+function attachCanvas(canvas, panel, data){
+  canvas._panel=panel; canvas._data=data;
+  panelDrawers.push({canvas,panel,data});
+  const toT=e=>{ const g=canvas._geom; if(!g) return null; const r=canvas.getBoundingClientRect(); const x=e.clientX-r.left; if(x<g.L||x>g.L+g.pw) return null; return {t:g.x0+(x-g.L)/g.pw*(g.x1-g.x0), x}; };
+  canvas.addEventListener("mousemove", e=>{
+    if(drag && drag.canvas===canvas){ drag.x1=e.clientX-canvas.getBoundingClientRect().left; requestDraw(); return; }
+    const p=toT(e); hoverT=p?p.t:null; updateReadout(); requestDraw();
+  });
+  canvas.addEventListener("mouseleave", ()=>{ hoverT=null; updateReadout(); requestDraw(); });
+  canvas.addEventListener("mousedown", e=>{ const p=toT(e); if(!p) return; drag={canvas, x0:p.x, x1:p.x, t0:p.t, t1:p.t}; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener("mouseup", e=>{
+    if(!drag||drag.canvas!==canvas) return;
+    const p=toT(e); const t0=drag.t0; drag=null;
+    if(p){
+      const a=Math.min(p.t, t0), b=Math.max(p.t, t0);
+      if(b-a> (domain.hi-domain.lo)*0.002){ win={from:a,to:b}; syncWindowInputs(); saveState(); refreshSeries(); return; }
+    }
+    requestDraw();
+  });
+  canvas.addEventListener("dblclick", ()=>{ win={from:domain.lo,to:domain.hi}; syncWindowInputs(); saveState(); refreshSeries(); });
+}
+
+function requestDraw(){
+  if(rafPending) return; rafPending=true;
+  requestAnimationFrame(()=>{ rafPending=false; drawAll(); });
+}
+function drawAll(){
+  panelDrawers = panelDrawers.filter(d=>d.canvas.isConnected);
+  for(const d of panelDrawers) drawPanel(d.canvas, d.panel, d.data);
+}
+function updateReadout(){
+  const el=$("readout");
+  if(hoverT==null){ el.textContent="Hover a chart to read values at a shared cursor."; return; }
+  const parts=[];
+  for(const s of selectedSeriesList()){
+    const d=seriesData.get(s.key); if(!d) continue;
+    const v=nearestVal(d.data.points, hoverT);
+    const txt = v==null ? (d.data.texts&&d.data.texts.length?`text (${d.data.texts.length} distinct)`:`${d.data.ticks.length} ticks`) : fmtG(v);
+    parts.push(`<span style="color:${s.color}">●</span> ${escapeHtml(s.rec.label)} ${escapeHtml(s.topic)} = ${txt}`);
+  }
+  el.innerHTML=`t = ${fmtS(hoverT)} &nbsp;·&nbsp; `+parts.join(" &nbsp;·&nbsp; ");
+}
+
+function renderStats(list){
+  const tb=$("statsTable").querySelector("tbody"); tb.innerHTML="";
+  for(const s of list){
+    const d=(seriesData.get(s.key)||{}).data||{};
+    const tr=document.createElement("tr");
+    const params=new URLSearchParams({rec:s.recId,topic:s.topic,format:"csv",align:prefs.align,from:String(Math.round(win.from)),to:String(Math.round(win.to))});
+    const spans = d.points&&d.points.length ? [d.points[0].t, d.points[d.points.length-1].t] : [null,null];
+    tr.innerHTML=`<td><span class="dot" style="display:inline-block;background:${s.color}"></span> ${escapeHtml(s.rec.label)} · ${escapeHtml(s.topic)}</td>
+      <td>${d.totalInWindow??"—"}</td><td>${fmtG(d.min)}</td><td>${fmtG(d.max)}</td><td>${fmtG(d.mean)}</td>
+      <td>${spans[0]==null?"—":fmtS(spans[0])}</td><td>${spans[1]==null?"—":fmtS(spans[1])}</td>
+      <td><a href="/api/export?${params}" title="Download CSV for this window">CSV ⬇</a></td>`;
+    tb.appendChild(tr);
+  }
+  if(!list.length) tb.innerHTML='<tr><td colspan="8" style="text-align:left;color:var(--muted)">Nothing selected.</td></tr>';
+}
+
+function debounce(fn,ms){ let h; return (...a)=>{ clearTimeout(h); h=setTimeout(()=>fn(...a),ms); }; }
+const scheduleRefresh=debounce(()=>refreshSeries(),250);
+
+function bindControls(){
+  $("liveBtn").onclick=toggleLive;
+  const redraw=()=>{ drawAll(); };
+  $("themeSel").onchange=e=>{ prefs.theme=e.target.value; document.documentElement.dataset.theme=prefs.theme; saveState(); redraw(); };
+  $("chartType").onchange=e=>{ prefs.chartType=e.target.value; saveState(); redraw(); };
+  $("layout").onchange=e=>{ prefs.layout=e.target.value; saveState(); buildPanels(); };
+  $("normalize").onchange=e=>{ prefs.normalize=e.target.checked; saveState(); redraw(); };
+  $("showGrid").onchange=e=>{ prefs.grid=e.target.checked; saveState(); redraw(); };
+  $("showLegend").onchange=e=>{ prefs.legend=e.target.checked; saveState(); redraw(); };
+  $("showMarkers").onchange=e=>{ prefs.markers=e.target.checked; saveState(); redraw(); };
+  $("heightRange").oninput=e=>{ prefs.height=+e.target.value; $("heightVal").textContent=prefs.height+"px"; saveState(); redraw(); };
+  $("dsMethod").onchange=e=>{ prefs.dsMethod=e.target.value; saveState(); scheduleRefresh(); };
+  $("dsMax").onchange=e=>{ prefs.dsMax=+e.target.value; saveState(); scheduleRefresh(); };
+  $("yMin").onchange=e=>{ prefs.yMin=e.target.value; saveState(); redraw(); };
+  $("yMax").onchange=e=>{ prefs.yMax=e.target.value; saveState(); redraw(); };
+  $("align").onchange=e=>{ prefs.align=e.target.value; win={from:null,to:null}; computeDomain(); saveState(); buildAbout(); scheduleRefresh(); };
+  $("numericOnly").onchange=e=>{ prefs.numericOnly=e.target.checked; saveState(); buildTopicTree(); };
+  $("topicSearch").oninput=debounce(buildTopicTree,120);
+  $("selAll").onclick=()=>{ for(const it of visibleTopics()) selected.add(seriesKey(it.rec.id,it.topic.name)); buildTopicTree(); saveState(); refreshSeries(); };
+  $("selNone").onclick=()=>{ selected.clear(); buildTopicTree(); saveState(); refreshSeries(); };
+  $("selSame").onclick=()=>{
+    const first=STATE.recordings.find(r=>recVisible.has(r.id)); if(!first) return;
+    selected=new Set();
+    for(const t of first.topics) for(const r of STATE.recordings) if(recVisible.has(r.id)&&r.topics.some(x=>x.name===t.name)) selected.add(seriesKey(r.id,t.name));
+    buildTopicTree(); saveState(); refreshSeries();
+  };
+  const setWin=(from,to)=>{ win={from,to}; syncWindowInputs(); saveState(); scheduleRefresh(); };
+  $("fromSec").onchange=e=>setWin(Math.round(+e.target.value*1e6), win.to);
+  $("toSec").onchange=e=>setWin(win.from, Math.round(+e.target.value*1e6));
+  $("fromRange").oninput=e=>{ win.from=Math.round(+e.target.value*1e6); syncWindowInputs(); saveState(); scheduleRefresh(); };
+  $("toRange").oninput=e=>{ win.to=Math.round(+e.target.value*1e6); syncWindowInputs(); saveState(); scheduleRefresh(); };
+  $("fullWin").onclick=()=>{ win={from:domain.lo,to:domain.hi}; syncWindowInputs(); saveState(); scheduleRefresh(); };
+  $("resetView").onclick=()=>$("fullWin").click();
+  $("activeWin").onclick=()=>{
+    const r=STATE.recordings.find(x=>recVisible.has(x.id)); if(!r) return;
+    const sh=shiftOf(r);
+    const lo=(r.initUs>=0?r.initUs:0)-sh, hi=(r.stopUs>=0?r.stopUs:r.initUs+r.durationUs)-sh;
+    setWin(Math.max(domain.lo,lo), Math.min(domain.hi,Math.max(hi,lo+1)));
+  };
+  document.addEventListener("keydown", e=>{
+    if(e.key==="/" && !/INPUT|SELECT|TEXTAREA/.test(document.activeElement.tagName)){ e.preventDefault(); $("topicSearch").focus(); }
+  });
+}
+
+function escapeHtml(s){ return String(s).replace(/[&<>"']/g, c=>({"&":"&amp;","<":"&lt;",">":"&gt;",'"':"&quot;","'":"&#39;"}[c])); }
+
+init().catch(e=>{ document.querySelector("main").insertAdjacentHTML("afterbegin", `<div class="card" style="color:var(--bad)">Failed to start UI: ${escapeHtml(e.message)}</div>`); });
+</script>
+</body>
+</html>

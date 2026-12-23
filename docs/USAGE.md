@@ -345,6 +345,22 @@ query returns — the same "latest value" semantics Synapse itself uses.
 An unknown topic name is an error (exit 2), not an empty result, so a typo is
 not mistaken for "nothing was recorded".
 
+### Browsing recordings on the robot
+
+The recorder also serves the same chart UI from the robot itself at
+`http://<robot>:36472/` — pick one or several stored recordings, chart topics
+from any of them, export CSV — plus a **Live** mode that streams the run in
+progress (the server tails the file being written; nothing is parsed or
+polled while nobody is connected). It is **on by default** and costs one
+blocked accept thread until a browser connects. Opt out with
+`withWebServerPort(0)` / `withWebServerEnabled(false)`, change the port with
+`withWebServerPort(<port>)` (`@Recorded(webServerEnabled = false)` /
+`@Recorded(webServerPort = <port>)` equivalently). The server is
+process-lifetime — closing an OpMode leaves it up so finished runs stay
+browsable — and has no authentication, so disable it where the network is
+not trusted. `EngramSession.webServer()` returns the running instance (or
+null when opted out). A server that fails to start never fails recording.
+
 ---
 
 ## Checking a recording is complete
