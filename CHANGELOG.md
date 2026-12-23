@@ -7,6 +7,27 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.3.2] — 2026-12-23
+
+### Fixed
+
+**On-robot web server still saturated the RC on large recordings.** The
+0.3.1 parser retained a Java object per publish (plus the whole file as
+bytes), so a ~30 MB / ~2M-event recording meant hundreds of MB of heap
+churn and multi-second GC pauses on the Robot Controller — the dashboard
+hung, then the app died (`ERR_EMPTY_RESPONSE`, watchdog thread dump with
+`engram-web-client` threads parked in the parser). Reading is now
+streaming and retention-free: `RecordingIndex` makes one manual
+wire-format pass keeping only per-topic aggregates plus per-topic byte
+offsets (or compact columns for gzipped files), series requests seek to
+one topic's messages and downsample online into bounded buckets, and
+retention is hard-capped per file with a streaming-scan fallback beyond
+it, so retained memory is bounded independent of recording size. Also
+fixed proto3 default-field handling in the wire scan (absent `topic_id`
+is topic 0 — the old code dropped the first topic of every file) and two
+UI crashes after switching recordings (`recById` on an unloaded
+recording, `setPointerCapture` on a released pointer).
+
 ## [0.3.1] — 2026-12-23
 
 ### Fixed

@@ -61,10 +61,10 @@ public final class EngramWebServer {
     // so extra workers mostly wait, holding only a thread each.
     static final int MAX_WORKERS = 32;
     private static final int MAX_CACHED_RECORDINGS = 4;
-    // Total events held across the cache. A real match is ~300k events at
-    // Biobuzz's publish rates, so this bounds cached heap to roughly one
-    // big recording (plus small ones), not a season of them.
-    private static final int MAX_CACHED_EVENTS = 400_000;
+    // Total per-event entries (offsets/columnar samples) held across the
+    // cache. A long practice file is ~2M events; at 8 bytes per offset
+    // this bounds indexed heap to roughly one big recording.
+    private static final int MAX_CACHED_OFFSETS = 3_000_000;
     private static final int LIVE_BATCH_MAX_EVENTS = 5000;
     private static final long LIVE_POLL_MS = 100L;
     // While a recording is being written its size/mtime change on every
@@ -83,10 +83,10 @@ public final class EngramWebServer {
     private final RecorderLog log;
     private final AtomicInteger activeWorkers = new AtomicInteger();
     private final Set<Socket> openSockets = Collections.synchronizedSet(new HashSet<Socket>());
-    private final Map<String, CacheEntry> cache =
-            new LinkedHashMap<String, CacheEntry>(4, 0.75f, true);
-    // Serializes cache-miss parses so N parallel requests for a changed
-    // (e.g. live) file coalesce into one parse instead of N concurrent ones.
+    private final Map<String, RecordingIndex> cache =
+            new LinkedHashMap<String, RecordingIndex>(4, 0.75f, true);
+    // Serializes index builds/refreshes so N parallel requests coalesce
+    // onto one streaming pass instead of parsing concurrently.
     private final Object parseLock = new Object();
 
     private ServerSocket serverSocket;
@@ -94,18 +94,6 @@ public final class EngramWebServer {
     private volatile boolean running;
     private volatile File liveFile;
     private byte[] indexHtml;
-
-    private static final class CacheEntry {
-        final RecordingParser.Parsed parsed;
-        final long stamp;
-        final long parsedAtMs;
-
-        CacheEntry(RecordingParser.Parsed parsed, long stamp, long parsedAtMs) {
-            this.parsed = parsed;
-            this.stamp = stamp;
-            this.parsedAtMs = parsedAtMs;
-        }
-    }
 
     private static final class Pt {
         final long t;
@@ -294,6 +282,8 @@ public final class EngramWebServer {
                 }
             }, "engram-web-client");
             worker.setDaemon(true);
+            // Yield to robot/control threads: dashboard work is best-effort.
+            worker.setPriority(Math.max(Thread.MIN_PRIORITY, Thread.NORM_PRIORITY - 2));
             try {
                 worker.start();
             } catch (Throwable t) {
@@ -423,60 +413,49 @@ public final class EngramWebServer {
         return file;
     }
 
-    private RecordingParser.Parsed parseCached(File file) throws IOException {
-        long stamp = file.length() * 31L + file.lastModified();
+    /**
+     * The index for {@code file}, brought up to date: built on first use,
+     * incrementally appended thereafter (a live file never reparses history).
+     * Concurrent callers coalesce onto one build via {@code parseLock}; while
+     * the file is live, refreshes are additionally throttled by
+     * {@link #liveCacheTtlMs} so a growing file is not rescanned per request.
+     */
+    private RecordingIndex indexFor(File file) throws IOException {
         String key = file.getName();
-        RecordingParser.Parsed hit = cacheHit(key, stamp, file);
-        if (hit != null) {
-            return hit;
-        }
-        // Single-flight: concurrent cache misses (a browser fetching dozens
-        // of series at once) wait here and reuse the first one's parse.
-        synchronized (parseLock) {
-            hit = cacheHit(key, stamp, file);
-            if (hit != null) {
-                return hit;
+        RecordingIndex index;
+        synchronized (cache) {
+            index = cache.get(key);
+            if (index == null) {
+                index = new RecordingIndex(file);
+                cache.put(key, index);
             }
-            RecordingParser.Parsed parsed = RecordingParser.parse(file);
-            long parsedStamp = file.length() * 31L + file.lastModified();
+        }
+        synchronized (parseLock) {
+            if (!index.isFresh(isLive(file), liveCacheTtlMs)) {
+                index.refresh();
+            }
             synchronized (cache) {
-                cache.put(key, new CacheEntry(parsed, parsedStamp, System.currentTimeMillis()));
+                // Re-put to refresh LRU order, then enforce budgets.
+                cache.remove(key);
+                cache.put(key, index);
                 evictCacheLocked();
             }
-            return parsed;
         }
-    }
-
-    private RecordingParser.Parsed cacheHit(String key, long stamp, File file) {
-        synchronized (cache) {
-            CacheEntry entry = cache.get(key);
-            if (entry == null) {
-                return null;
-            }
-            if (entry.stamp == stamp) {
-                return entry.parsed;
-            }
-            // A growing live file changes its stamp constantly; serve the
-            // recent snapshot rather than reparsing on every request.
-            if (isLive(file) && System.currentTimeMillis() - entry.parsedAtMs < liveCacheTtlMs) {
-                return entry.parsed;
-            }
-            return null;
-        }
+        return index;
     }
 
     private void evictCacheLocked() {
         while (cache.size() > 1
-                && (cache.size() > MAX_CACHED_RECORDINGS || cachedEventCountLocked() > MAX_CACHED_EVENTS)) {
+                && (cache.size() > MAX_CACHED_RECORDINGS || cachedOffsetCountLocked() > MAX_CACHED_OFFSETS)) {
             String eldest = cache.keySet().iterator().next();
             cache.remove(eldest);
         }
     }
 
-    private int cachedEventCountLocked() {
-        int total = 0;
-        for (CacheEntry entry : cache.values()) {
-            total += entry.parsed.eventCount;
+    private long cachedOffsetCountLocked() {
+        long total = 0;
+        for (RecordingIndex index : cache.values()) {
+            total += index.offsetCount();
         }
         return total;
     }
@@ -520,9 +499,9 @@ public final class EngramWebServer {
         StringBuilder sb = new StringBuilder("{\"recordings\":[");
         boolean firstRec = true;
         for (File file : files) {
-            RecordingParser.Parsed parsed;
+            RecordingIndex index;
             try {
-                parsed = parseCached(file);
+                index = indexFor(file);
             } catch (IOException e) {
                 throw new IllegalArgumentException("cannot read recording " + file.getName()
                         + ": " + e.getMessage());
@@ -531,13 +510,13 @@ public final class EngramWebServer {
                 sb.append(',');
             }
             firstRec = false;
-            appendRecordJson(sb, file, parsed);
+            appendRecordJson(sb, file, index.snapshot());
         }
         sb.append("]}");
         return sb.toString();
     }
 
-    private void appendRecordJson(StringBuilder sb, File file, RecordingParser.Parsed p) {
+    private void appendRecordJson(StringBuilder sb, File file, RecordingIndex.Snapshot p) {
         sb.append('{');
         appendStr(sb, "id", file.getName());
         sb.append(',');
@@ -546,7 +525,10 @@ public final class EngramWebServer {
         appendStr(sb, "opMode", p.opMode);
         sb.append(",\"formatVersion\":").append(p.formatVersion);
         sb.append(",\"startEpochMs\":").append(p.startEpochMs);
-        sb.append(",\"durationUs\":").append(p.durationUs());
+        long durationEnd = p.stopUs >= 0 ? p.stopUs : p.lastEventUs;
+        long durationBegin = p.startUs >= 0 ? p.startUs : p.initUs;
+        long durationUs = (durationEnd < 0 || durationBegin < 0) ? -1 : durationEnd - durationBegin;
+        sb.append(",\"durationUs\":").append(durationUs);
         sb.append(",\"events\":").append(p.eventCount);
         sb.append(",\"initUs\":").append(p.initUs);
         sb.append(",\"startUs\":").append(p.startUs);
@@ -561,14 +543,14 @@ public final class EngramWebServer {
         int declared = 0;
         int observed = 0;
         List<String> unobserved = new ArrayList<>();
-        for (RecordingParser.Topic t : p.topics) {
+        for (RecordingIndex.TopicSnapshot t : p.topics) {
             if (t.declared) {
                 declared++;
-                if (t.publishCount() == 0) {
+                if (t.count == 0) {
                     unobserved.add(t.name);
                 }
             }
-            if (t.publishCount() > 0) {
+            if (t.count > 0) {
                 observed++;
             }
         }
@@ -619,7 +601,7 @@ public final class EngramWebServer {
 
         sb.append(",\"topics\":[");
         boolean firstTopic = true;
-        for (RecordingParser.Topic t : p.topics) {
+        for (RecordingIndex.TopicSnapshot t : p.topics) {
             if (!firstTopic) {
                 sb.append(',');
             }
@@ -629,57 +611,35 @@ public final class EngramWebServer {
         sb.append("]}");
     }
 
-    private void appendTopicJson(StringBuilder sb, RecordingParser.Topic t) {
-        int numeric = 0;
-        int bools = 0;
-        double mn = 0;
-        double mx = 0;
-        double sum = 0;
-        Set<String> texts = new LinkedHashSet<>();
-        for (RecordingParser.Sample s : t.samples) {
-            if (s.kind == RecordingParser.NUMERIC) {
-                if (numeric == 0) {
-                    mn = mx = s.numeric;
-                } else {
-                    mn = Math.min(mn, s.numeric);
-                    mx = Math.max(mx, s.numeric);
-                }
-                sum += s.numeric;
-                numeric++;
-            } else if (s.kind == RecordingParser.BOOL) {
-                bools++;
-            } else if (s.kind == RecordingParser.TEXT) {
-                if (texts.size() < 8) {
-                    texts.add(s.text);
-                }
-            }
-        }
+    private void appendTopicJson(StringBuilder sb, RecordingIndex.TopicSnapshot t) {
         String kind;
-        int numericCount = numeric;
-        if (numeric > 0) {
+        int numericCount;
+        double mn;
+        double mx;
+        double sum;
+        if (t.numericCount > 0) {
             kind = "numeric";
-        } else if (bools > 0) {
+            numericCount = t.numericCount;
+            mn = t.numMin;
+            mx = t.numMax;
+            sum = t.numSum;
+        } else if (t.boolCount > 0) {
             kind = "bool";
-            numericCount = bools;
+            numericCount = t.boolCount;
             mn = 0;
-            mx = 0;
-            sum = 0;
-            mn = 0;
-            mx = 0;
-            for (RecordingParser.Sample s : t.samples) {
-                if (s.kind == RecordingParser.BOOL) {
-                    double d = s.bool ? 1.0 : 0.0;
-                    sum += d;
-                    mx = Math.max(mx, d);
-                }
-            }
-        } else if (!texts.isEmpty()) {
+            mx = t.numSum > 0 ? 1.0 : 0.0;
+            sum = t.numSum;
+        } else if (!t.sampleTexts.isEmpty()) {
             kind = "text";
+            numericCount = 0;
+            mn = mx = sum = 0;
         } else {
             kind = "unrecorded";
+            numericCount = 0;
+            mn = mx = sum = 0;
         }
-        long spanUs = t.publishCount() > 1 ? t.lastTimeUs() - t.firstTimeUs() : 0;
-        double rateHz = spanUs > 0 ? t.publishCount() * 1_000_000.0 / spanUs : 0.0;
+        long spanUs = t.count > 1 ? t.lastUs - t.firstUs : 0;
+        double rateHz = spanUs > 0 ? t.count * 1_000_000.0 / spanUs : 0.0;
 
         sb.append('{');
         sb.append("\"id\":").append(t.id);
@@ -688,14 +648,14 @@ public final class EngramWebServer {
         sb.append(',');
         appendStr(sb, "javaType", t.javaType);
         sb.append(',');
-        appendStr(sb, "valueType", t.declaredType.name());
+        appendStr(sb, "valueType", valueTypeName(t.declaredType));
         sb.append(',');
         appendStr(sb, "kind", kind);
-        sb.append(",\"publishes\":").append(t.publishCount());
-        sb.append(",\"unrecorded\":").append(t.unrecordedCount());
+        sb.append(",\"publishes\":").append(t.count);
+        sb.append(",\"unrecorded\":").append(t.unrecorded);
         sb.append(",\"numericCount\":").append(numericCount);
-        sb.append(",\"firstUs\":").append(t.publishCount() > 0 ? Long.toString(t.firstTimeUs()) : "null");
-        sb.append(",\"lastUs\":").append(t.publishCount() > 0 ? Long.toString(t.lastTimeUs()) : "null");
+        sb.append(",\"firstUs\":").append(t.count > 0 ? Long.toString(t.firstUs) : "null");
+        sb.append(",\"lastUs\":").append(t.count > 0 ? Long.toString(t.lastUs) : "null");
         sb.append(",\"min\":").append(numericCount > 0 ? num(mn) : "null");
         sb.append(",\"max\":").append(numericCount > 0 ? num(mx) : "null");
         sb.append(",\"mean\":").append(numericCount > 0 ? num(sum / numericCount) : "null");
@@ -703,7 +663,7 @@ public final class EngramWebServer {
         if ("text".equals(kind)) {
             sb.append(",\"sampleValues\":[");
             boolean first = true;
-            for (String text : texts) {
+            for (String text : t.sampleTexts) {
                 if (!first) {
                     sb.append(',');
                 }
@@ -715,17 +675,32 @@ public final class EngramWebServer {
         sb.append('}');
     }
 
+    private static String valueTypeName(int valueType) {
+        switch (valueType) {
+            case 0: return "VALUE_TYPE_UNSPECIFIED";
+            case 1: return "VALUE_TYPE_DOUBLE";
+            case 2: return "VALUE_TYPE_FLOAT";
+            case 3: return "VALUE_TYPE_INT32";
+            case 4: return "VALUE_TYPE_INT64";
+            case 5: return "VALUE_TYPE_BOOL";
+            case 6: return "VALUE_TYPE_STRING";
+            case 7: return "VALUE_TYPE_BYTES";
+            default: return "UNRECOGNIZED";
+        }
+    }
+
     // ---- series --------------------------------------------------------------
 
     private String seriesJson(Map<String, List<String>> params) throws IOException {
         String recName = param(params, "rec");
         File file = resolve(recName);
-        RecordingParser.Parsed parsed = parseCached(file);
+        RecordingIndex index = indexFor(file);
         String topicName = param(params, "topic");
-        RecordingParser.Topic topic = topicName == null ? null : parsed.topic(topicName);
+        RecordingIndex.TopicState topic = topicName == null ? null : index.topicByName(topicName);
         if (topic == null) {
             throw new IllegalArgumentException("unknown topic: " + topicName);
         }
+        RecordingIndex.Snapshot snapshot = index.snapshot();
         long fromUs = parseLongParam(params, "from", 0L);
         long toUs = parseLongParam(params, "to", Long.MAX_VALUE);
         int maxPts = (int) parseLongParam(params, "max", 2000L);
@@ -736,44 +711,20 @@ public final class EngramWebServer {
         if (method == null || method.isEmpty()) {
             method = "minmax";
         }
-        long shift = alignShift(parsed, param(params, "align"));
-
-        List<Pt> points = new ArrayList<>();
-        List<Long> ticks = new ArrayList<>();
-        Set<String> texts = new LinkedHashSet<>();
-        double mn = 0;
-        double mx = 0;
-        double sum = 0;
-        int numeric = 0;
-        int windowCount = 0;
-        for (RecordingParser.Sample s : topic.samples) {
-            long t = s.timeUs - shift;
-            if (t < fromUs || t > toUs) {
-                continue;
+        long shift = alignShift(snapshot, param(params, "align"));
+        if (toUs == Long.MAX_VALUE) {
+            for (RecordingIndex.TopicSnapshot t : snapshot.topics) {
+                if (t.name.equals(topicName) && t.count > 0) {
+                    toUs = t.lastUs - shift;
+                }
             }
-            windowCount++;
-            if (s.kind == RecordingParser.NUMERIC || s.kind == RecordingParser.BOOL) {
-                double v = s.kind == RecordingParser.BOOL ? (s.bool ? 1.0 : 0.0) : s.numeric;
-                points.add(new Pt(t, v));
-                if (numeric == 0 || v < mn) {
-                    mn = v;
-                }
-                if (numeric == 0 || v > mx) {
-                    mx = v;
-                }
-                sum += v;
-                numeric++;
-            } else {
-                if (ticks.size() < 5000) {
-                    ticks.add(t);
-                }
-                if (s.kind == RecordingParser.TEXT && texts.size() < 32) {
-                    texts.add(s.text);
-                }
+            if (toUs == Long.MAX_VALUE) {
+                toUs = fromUs;
             }
         }
-        int total = points.size();
-        List<Pt> sampled = downsample(points, method, maxPts);
+
+        SeriesCollector collector = new SeriesCollector(shift, fromUs, toUs, method, maxPts);
+        scanTopic(file, index, topic, collector);
 
         StringBuilder sb = new StringBuilder();
         sb.append('{');
@@ -782,39 +733,203 @@ public final class EngramWebServer {
         appendStr(sb, "topic", topicName);
         sb.append(",\"shiftUs\":").append(shift);
         sb.append(",\"fromUs\":").append(fromUs);
-        sb.append(",\"toUs\":").append(toUs == Long.MAX_VALUE ? Long.MAX_VALUE : toUs);
-        sb.append(",\"totalInWindow\":").append(windowCount);
-        sb.append(",\"numericInWindow\":").append(numeric);
+        sb.append(",\"toUs\":").append(toUs);
+        sb.append(",\"totalInWindow\":").append(collector.windowCount);
+        sb.append(",\"numericInWindow\":").append(collector.numeric);
         sb.append(",\"points\":[");
+        List<Pt> sampled = collector.points();
         for (int i = 0; i < sampled.size(); i++) {
             if (i > 0) {
                 sb.append(',');
             }
-            Pt p = sampled.get(i);
-            sb.append("{\"t\":").append(p.t).append(",\"v\":").append(num(p.v)).append('}');
+            Pt pt = sampled.get(i);
+            sb.append("{\"t\":").append(pt.t).append(",\"v\":").append(num(pt.v)).append('}');
         }
         sb.append("],\"ticks\":[");
-        for (int i = 0; i < ticks.size(); i++) {
+        for (int i = 0; i < collector.tickCount; i++) {
             if (i > 0) {
                 sb.append(',');
             }
-            sb.append(ticks.get(i));
+            sb.append(collector.ticks[i]);
         }
         sb.append("],\"texts\":[");
         boolean firstText = true;
-        for (String text : texts) {
+        for (String text : collector.texts) {
             if (!firstText) {
                 sb.append(',');
             }
             firstText = false;
             sb.append(q(text));
         }
-        sb.append("],\"min\":").append(numeric > 0 ? num(mn) : "null");
-        sb.append(",\"max\":").append(numeric > 0 ? num(mx) : "null");
-        sb.append(",\"mean\":").append(numeric > 0 ? num(sum / numeric) : "null");
-        sb.append(",\"downsampledFrom\":").append(total);
+        sb.append("],\"min\":").append(collector.numeric > 0 ? num(collector.mn) : "null");
+        sb.append(",\"max\":").append(collector.numeric > 0 ? num(collector.mx) : "null");
+        sb.append(",\"mean\":").append(collector.numeric > 0 ? num(collector.sum / collector.numeric) : "null");
+        sb.append(",\"downsampledFrom\":").append(collector.numeric);
         sb.append('}');
         return sb.toString();
+    }
+
+    /**
+     * Feeds one topic's samples to {@code consumer} in file order, with
+     * bounded memory regardless of recording size: by seek when the index
+     * retained offsets/columns, otherwise by a streaming scan.
+     */
+    private void scanTopic(File file, RecordingIndex index, RecordingIndex.TopicState topic,
+                           RecordingIndex.SampleConsumer consumer) throws IOException {
+        RecordingIndex.TopicSamples samples = index.samplesOf(topic);
+        if (samples.gz) {
+            if (!index.retentionDropped()) {
+                for (int i = 0; i < samples.colCount; i++) {
+                    int kind = samples.colKinds[i];
+                    consumer.onSample(samples.colTimes[i], kind, samples.colValues[i],
+                            samples.colValues[i] != 0.0,
+                            kind == RecordingIndex.TEXT ? samples.colTexts.get(i) : null);
+                }
+                return;
+            }
+            index.streamTopic(topic.id, consumer);
+            return;
+        }
+        if (samples.offsets != null) {
+            java.io.RandomAccessFile raf = new java.io.RandomAccessFile(file, "r");
+            try {
+                for (int i = 0; i < samples.offsetCount; i++) {
+                    RecordingIndex.Decoded d =
+                            RecordingIndex.readPublishAt(raf, samples.offsets[i], topic.id);
+                    if (d != null) {
+                        consumer.onSample(d.timeUs, d.kind, d.numeric, d.bool, d.text);
+                    }
+                }
+            } finally {
+                raf.close();
+            }
+            return;
+        }
+        index.streamTopic(topic.id, consumer);
+    }
+
+    /**
+     * Streaming series collector: window/statistics always, points reduced
+     * online into at most {@code maxPts} buckets, so memory is bounded no
+     * matter how many samples the window contains. (The desktop UI's LTTB
+     * mode falls back to min/max here; exact LTTB needs the points, which
+     * is precisely what bounded memory forbids.)
+     */
+    private static final class SeriesCollector implements RecordingIndex.SampleConsumer {
+        private final long shift;
+        private final long fromUs;
+        private final long toUs;
+        private final boolean mean;
+        private final int buckets;
+        private final Pt[] mins;
+        private final Pt[] maxs;
+        private final double[] sums;
+        private final long[] counts;
+        private final long[] firstT;
+        private final boolean[] used;
+        private long[] ticks = new long[64];
+        int tickCount;
+        final Set<String> texts = new LinkedHashSet<>();
+        int windowCount;
+        int numeric;
+        double mn;
+        double mx;
+        double sum;
+
+        SeriesCollector(long shift, long fromUs, long toUs, String method, int maxPts) {
+            this.shift = shift;
+            this.fromUs = fromUs;
+            this.toUs = toUs;
+            this.mean = "mean".equals(method);
+            this.buckets = mean ? Math.max(1, maxPts) : Math.max(1, maxPts / 2);
+            this.mins = new Pt[buckets];
+            this.maxs = new Pt[buckets];
+            this.sums = new double[buckets];
+            this.counts = new long[buckets];
+            this.firstT = new long[buckets];
+            this.used = new boolean[buckets];
+        }
+
+        @Override
+        public void onSample(long timeUs, int kind, double numericValue, boolean bool, String text) {
+            long t = timeUs - shift;
+            if (t < fromUs || t > toUs) {
+                return;
+            }
+            windowCount++;
+            if (kind == RecordingIndex.NUMERIC || kind == RecordingIndex.BOOL) {
+                double v = kind == RecordingIndex.BOOL ? (bool ? 1.0 : 0.0) : numericValue;
+                if (numeric == 0 || v < mn) {
+                    mn = v;
+                }
+                if (numeric == 0 || v > mx) {
+                    mx = v;
+                }
+                sum += v;
+                numeric++;
+                int bucket = bucketFor(t);
+                if (!used[bucket]) {
+                    used[bucket] = true;
+                    firstT[bucket] = t;
+                    mins[bucket] = new Pt(t, v);
+                    maxs[bucket] = new Pt(t, v);
+                } else {
+                    if (v < mins[bucket].v) {
+                        mins[bucket] = new Pt(t, v);
+                    }
+                    if (v > maxs[bucket].v) {
+                        maxs[bucket] = new Pt(t, v);
+                    }
+                }
+                sums[bucket] += v;
+                counts[bucket]++;
+            } else {
+                if (tickCount < 5000) {
+                    if (tickCount == ticks.length) {
+                        long[] bigger = new long[ticks.length * 2];
+                        System.arraycopy(ticks, 0, bigger, 0, tickCount);
+                        ticks = bigger;
+                    }
+                    ticks[tickCount++] = t;
+                }
+                if (kind == RecordingIndex.TEXT && texts.size() < 32) {
+                    texts.add(text);
+                }
+            }
+        }
+
+        private int bucketFor(long t) {
+            long span = toUs - fromUs;
+            if (span <= 0) {
+                return 0;
+            }
+            int bucket = (int) (((double) (t - fromUs) * buckets) / (double) span);
+            if (bucket < 0) {
+                return 0;
+            }
+            return Math.min(bucket, buckets - 1);
+        }
+
+        List<Pt> points() {
+            List<Pt> out = new ArrayList<>();
+            for (int b = 0; b < buckets; b++) {
+                if (!used[b]) {
+                    continue;
+                }
+                if (mean) {
+                    out.add(new Pt(firstT[b], sums[b] / counts[b]));
+                } else if (mins[b].t == maxs[b].t) {
+                    out.add(mins[b]);
+                } else if (mins[b].t < maxs[b].t) {
+                    out.add(mins[b]);
+                    out.add(maxs[b]);
+                } else {
+                    out.add(maxs[b]);
+                    out.add(mins[b]);
+                }
+            }
+            return out;
+        }
     }
 
     private void exportCsv(Map<String, List<String>> params, BufferedOutputStream out) throws IOException {
@@ -828,41 +943,47 @@ public final class EngramWebServer {
         if (format != null && !"csv".equalsIgnoreCase(format)) {
             throw new IllegalArgumentException("unsupported export format: " + format);
         }
-        RecordingParser.Parsed parsed = parseCached(file);
-        RecordingParser.Topic topic = parsed.topic(topicName);
+        RecordingIndex index = indexFor(file);
+        RecordingIndex.TopicState topic = index.topicByName(topicName);
         if (topic == null) {
             throw new IllegalArgumentException("unknown topic: " + topicName);
         }
-        long shift = alignShift(parsed, param(params, "align"));
-        long fromUs = parseLongParam(params, "from", 0L);
-        long toUs = parseLongParam(params, "to", Long.MAX_VALUE);
+        final long shift = alignShift(index.snapshot(), param(params, "align"));
+        final long fromUs = parseLongParam(params, "from", 0L);
+        final long toUs = parseLongParam(params, "to", Long.MAX_VALUE);
 
-        StringBuilder csv = new StringBuilder("time_us,value\n");
-        for (RecordingParser.Sample s : topic.samples) {
-            long t = s.timeUs - shift;
-            if (t < fromUs || t > toUs) {
-                continue;
-            }
-            csv.append(t).append(',');
-            if (s.kind == RecordingParser.NUMERIC) {
-                csv.append(num(s.numeric));
-            } else if (s.kind == RecordingParser.BOOL) {
-                csv.append(s.bool ? "1" : "0");
-            } else if (s.kind == RecordingParser.TEXT) {
-                csv.append(csvField(s.text));
-            }
-            csv.append('\n');
-        }
-        byte[] body = csv.toString().getBytes(StandardCharsets.UTF_8);
         String filename = topicName.replace('/', '_') + ".csv";
-        // The disposition is a header line, so it belongs before the blank
-        // line that ends the header block (and outside Content-Length).
+        // No Content-Length: rows stream as they are scanned (bounded
+        // memory); Connection: close terminates the body.
         writeRaw(out, ("HTTP/1.1 200 OK\r\n"
                 + "Content-Type: text/csv; charset=utf-8\r\n"
-                + "Content-Length: " + body.length + "\r\n"
                 + "Content-Disposition: attachment; filename=\"" + filename + "\"\r\n"
                 + "Connection: close\r\n\r\n").getBytes(StandardCharsets.UTF_8));
-        out.write(body);
+        final StringBuilder buf = new StringBuilder("time_us,value\n");
+        scanTopic(file, index, topic, new RecordingIndex.SampleConsumer() {
+            @Override
+            public void onSample(long timeUs, int kind, double numericValue, boolean bool,
+                                 String text) throws IOException {
+                long t = timeUs - shift;
+                if (t < fromUs || t > toUs) {
+                    return;
+                }
+                buf.append(t).append(',');
+                if (kind == RecordingIndex.NUMERIC) {
+                    buf.append(num(numericValue));
+                } else if (kind == RecordingIndex.BOOL) {
+                    buf.append(bool ? "1" : "0");
+                } else if (kind == RecordingIndex.TEXT) {
+                    buf.append(csvField(text));
+                }
+                buf.append('\n');
+                if (buf.length() > 8192) {
+                    out.write(buf.toString().getBytes(StandardCharsets.UTF_8));
+                    buf.setLength(0);
+                }
+            }
+        });
+        out.write(buf.toString().getBytes(StandardCharsets.UTF_8));
     }
 
     // ---- live streaming (SSE) ------------------------------------------------
@@ -1016,118 +1137,9 @@ public final class EngramWebServer {
         sb.append('}');
     }
 
-    // ---- downsampling (ported from the desktop Go webui) ---------------------
-
-    static List<Pt> downsample(List<Pt> points, String method, int max) {
-        if (max <= 0 || points.size() <= max) {
-            return points;
-        }
-        if ("lttb".equals(method)) {
-            return lttb(points, max);
-        }
-        if ("mean".equals(method)) {
-            List<Pt> out = new ArrayList<>(max);
-            for (int c = 0; c < max; c++) {
-                int lo = c * points.size() / max;
-                int hi = (c + 1) * points.size() / max;
-                if (hi <= lo) {
-                    hi = lo + 1;
-                }
-                double sum = 0;
-                for (int i = lo; i < hi; i++) {
-                    sum += points.get(i).v;
-                }
-                out.add(new Pt(points.get(lo).t, sum / (hi - lo)));
-            }
-            return out;
-        }
-        int buckets = max / 2;
-        if (buckets < 1) {
-            buckets = 1;
-        }
-        List<Pt> out = new ArrayList<>(max);
-        for (int c = 0; c < buckets; c++) {
-            int lo = c * points.size() / buckets;
-            int hi = (c + 1) * points.size() / buckets;
-            int mnI = lo;
-            int mxI = lo;
-            for (int i = lo + 1; i < hi; i++) {
-                if (points.get(i).v < points.get(mnI).v) {
-                    mnI = i;
-                }
-                if (points.get(i).v > points.get(mxI).v) {
-                    mxI = i;
-                }
-            }
-            if (mnI == mxI) {
-                out.add(points.get(mnI));
-            } else if (mnI < mxI) {
-                out.add(points.get(mnI));
-                out.add(points.get(mxI));
-            } else {
-                out.add(points.get(mxI));
-                out.add(points.get(mnI));
-            }
-        }
-        Collections.sort(out, new Comparator<Pt>() {
-            @Override
-            public int compare(Pt a, Pt b) {
-                return Long.compare(a.t, b.t);
-            }
-        });
-        return out;
-    }
-
-    private static List<Pt> lttb(List<Pt> data, int threshold) {
-        List<Pt> out = new ArrayList<>(threshold);
-        out.add(data.get(0));
-        double every = (double) (data.size() - 2) / (threshold - 2);
-        int a = 0;
-        for (int i = 0; i < threshold - 2; i++) {
-            int avgStart = (int) ((i + 1) * every);
-            int avgEnd = (int) ((i + 2) * every);
-            if (avgEnd > data.size()) {
-                avgEnd = data.size();
-            }
-            double avgT = 0;
-            double avgV = 0;
-            int n = 0;
-            for (int k = avgStart; k < avgEnd; k++) {
-                avgT += data.get(k).t;
-                avgV += data.get(k).v;
-                n++;
-            }
-            if (n > 0) {
-                avgT /= n;
-                avgV /= n;
-            }
-            int rangeStart = (int) (i * every) + 1;
-            int rangeEnd = (int) ((i + 1) * every) + 1;
-            if (rangeEnd > data.size()) {
-                rangeEnd = data.size();
-            }
-            int best = rangeStart;
-            double bestArea = -1.0;
-            for (int k = rangeStart; k < rangeEnd; k++) {
-                double area = Math.abs((data.get(a).t - avgT) * (data.get(k).t - data.get(a).t)
-                        - (data.get(a).t - data.get(k).t) * (avgV - data.get(a).v));
-                if (area > bestArea) {
-                    bestArea = area;
-                    best = k;
-                }
-            }
-            if (best < data.size()) {
-                out.add(data.get(best));
-                a = best;
-            }
-        }
-        out.add(data.get(data.size() - 1));
-        return out;
-    }
-
     // ---- helpers ---------------------------------------------------------------
 
-    private static long alignShift(RecordingParser.Parsed p, String align) {
+    private static long alignShift(RecordingIndex.Snapshot p, String align) {
         if ("init".equals(align)) {
             return p.initUs >= 0 ? p.initUs : 0;
         }

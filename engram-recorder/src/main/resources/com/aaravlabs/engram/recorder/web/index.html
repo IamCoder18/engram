@@ -191,6 +191,7 @@ function colorFor(key){
 }
 function recById(id){ return STATE.recordings.find(r=>r.id===id); }
 function shiftOf(rec){
+  if(!rec) return 0; // recording unloaded mid-draw (stale panels after a switch)
   const a = prefs.align;
   if(a==="init" && rec.initUs>=0) return rec.initUs;
   if(a==="start"){ if(rec.startUs>=0) return rec.startUs; if(rec.initUs>=0) return rec.initUs; }
@@ -728,7 +729,7 @@ function attachCanvas(canvas, panel, data){
     const p=toT(e); hoverT=p?p.t:null; updateReadout(); requestDraw();
   });
   canvas.addEventListener("mouseleave", ()=>{ hoverT=null; updateReadout(); requestDraw(); });
-  canvas.addEventListener("mousedown", e=>{ const p=toT(e); if(!p) return; drag={canvas, x0:p.x, x1:p.x, t0:p.t, t1:p.t}; canvas.setPointerCapture(e.pointerId); });
+  canvas.addEventListener("mousedown", e=>{ const p=toT(e); if(!p) return; drag={canvas, x0:p.x, x1:p.x, t0:p.t, t1:p.t}; try{ canvas.setPointerCapture(e.pointerId); }catch(err){} });
   canvas.addEventListener("mouseup", e=>{
     if(!drag||drag.canvas!==canvas) return;
     const p=toT(e); const t0=drag.t0; drag=null;

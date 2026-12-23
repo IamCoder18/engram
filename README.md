@@ -25,7 +25,7 @@ experience leaves behind. This captures the trace of a run and plays it back.
 
 ## Status
 
-**0.3.1, working and tested.** 180 tests, including round trips that record
+**0.3.2, working and tested.** 180 tests, including round trips that record
 through a real Synapse orchestrator and read back through an independent test
 parser, and a fake hook-capable orchestrator that makes the reflective attach path testable.
 Plus an opt-in 150-second soak that measures the "never blocks the publisher"
@@ -50,7 +50,7 @@ Add to your TeamCode build:
 ```groovy
 dependencies {
     implementation 'com.aaravlabs:synapse:0.5.1'
-    implementation 'com.aaravlabs:engram-recorder:0.3.1'
+    implementation 'com.aaravlabs:engram-recorder:0.3.2'
 }
 ```
 
