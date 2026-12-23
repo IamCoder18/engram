@@ -24,6 +24,9 @@ import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayList;
 import java.util.List;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
 import java.util.zip.GZIPOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
@@ -268,6 +271,108 @@ class EngramWebServerTest {
         String all = seen.toString();
         assertTrue(all.contains("\"topic\":\"drive/power\""), all);
         assertTrue(all.contains("\"type\":\"lifecycle\""), all);
+    }
+
+    @Test
+    void manyParallelSeriesRequestsAllSucceed(@TempDir File dir) throws Exception {
+        File file = new File(dir, "busy.engram");
+        Recorder recorder = Recorder.open(file, "Busy", RecorderConfig.defaults());
+        try {
+            recorder.recordStart();
+            for (int i = 0; i < 4000; i++) {
+                recorder.onPublish("topic/" + (i % 8), (double) i, 0L);
+            }
+            recorder.flush();
+        } finally {
+            recorder.close();
+        }
+
+        EngramWebServer server = startServer(dir);
+        ExecutorService pool = Executors.newFixedThreadPool(16);
+        try {
+            List<Future<HttpResult>> futures = new ArrayList<>();
+            for (int i = 0; i < 32; i++) {
+                final int topic = i % 8;
+                futures.add(pool.submit(() -> httpGet(server.port(),
+                        "/api/series?rec=busy.engram&topic=topic/" + topic + "&max=50")));
+            }
+            for (Future<HttpResult> f : futures) {
+                assertEquals(200, f.get().code);
+            }
+        } finally {
+            pool.shutdownNow();
+        }
+    }
+
+    @Test
+    void liveFileSnapshotIsServedWithinTtlInsteadOfReparsing(@TempDir File dir) throws Exception {
+        File file = new File(dir, "growing.engram");
+        RecorderConfig config = RecorderConfig.builder()
+                .withFlushIntervalMs(10)
+                .withMaxEventsPerFlush(1)
+                .build();
+        Recorder recorder = Recorder.open(file, "Growing", config);
+        long savedTtl = EngramWebServer.liveCacheTtlMs;
+        EngramWebServer.liveCacheTtlMs = 60_000L;
+        try {
+            recorder.onPublish("drive/power", 1.0, 0L);
+            recorder.flush();
+
+            EngramWebServer server = startServer(dir);
+            server.setLiveFile(file);
+
+            HttpResult first = httpGet(server.port(),
+                    "/api/series?rec=growing.engram&topic=drive/power");
+            assertEquals(200, first.code);
+            assertTrue(first.body.contains("\"downsampledFrom\":1"), first.body);
+
+            recorder.onPublish("drive/power", 2.0, 0L);
+            recorder.flush();
+
+            // Within the TTL the cached snapshot is served even though the
+            // file grew -- reparsing per request is what saturated the RC.
+            HttpResult second = httpGet(server.port(),
+                    "/api/series?rec=growing.engram&topic=drive/power");
+            assertEquals(200, second.code);
+            assertTrue(second.body.contains("\"downsampledFrom\":1"), second.body);
+        } finally {
+            EngramWebServer.liveCacheTtlMs = savedTtl;
+            recorder.close();
+        }
+    }
+
+    @Test
+    void liveStreamAfterUsSkipsAlreadyPlottedEvents(@TempDir File dir) throws Exception {
+        File file = new File(dir, "after.engram");
+        Recorder recorder = Recorder.open(file, "After",
+                RecorderConfig.builder().withFlushIntervalMs(10).withMaxEventsPerFlush(1).build());
+        long base = System.nanoTime();
+        recorder.onPublish("drive/power", 1.5, base + 1_000_000L); // relTimeUs 1000
+        recorder.flush();
+
+        EngramWebServer server = startServer(dir);
+        server.setLiveFile(file);
+
+        StringBuilder seen = new StringBuilder();
+        try (Socket socket = new Socket("127.0.0.1", server.port())) {
+            socket.setSoTimeout(5000);
+            OutputStream out = socket.getOutputStream();
+            out.write(("GET /api/live?rec=after.engram&afterUs=1500 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+                    .getBytes(StandardCharsets.UTF_8));
+            out.flush();
+            BufferedReader reader = new BufferedReader(
+                    new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
+
+            recorder.onPublish("drive/power", 2.5, base + 2_000_000L); // relTimeUs 2000
+            recorder.flush();
+
+            readUntil(reader, seen, "\"v\":2.5");
+        } finally {
+            recorder.close();
+        }
+        assertFalse(seen.toString().contains("\"v\":1.5"),
+                "events at or before afterUs must not be replayed: " + seen);
+        assertTrue(seen.toString().contains("\"topic\":\"drive/power\""), seen.toString());
     }
 
     private static void readUntil(BufferedReader reader, StringBuilder seen, String needle)

@@ -7,6 +7,24 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.3.1] — 2026-12-23
+
+### Fixed
+
+**On-robot web server could saturate and crash the Robot Controller
+process.** At real Biobuzz publish rates (~4,200 events/s, ~320k events per
+match) the server reparsed the whole live file for every series request
+(its cache stamp changes on every flush), with several workers doing so
+concurrently; on Android an uncaught worker-thread error then takes the
+whole app down. Parses are now single-flight coalesced, a growing live
+file is served from a snapshot at most 5 s old, the cache is bounded by
+total events, all worker/stream failures are contained and logged, and
+the corrupt-message tail path no longer recurses. The UI also fetches
+series in batches of four (the old unbounded parallelism hit the worker
+cap and failed whole refreshes), the Live button now loads the live
+recording if the page was opened before the OpMode started, and live
+streaming accepts `afterUs` so it need not replay already-plotted history.
+
 ## [0.3.0] — 2026-12-23
 
 ### Added

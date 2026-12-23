@@ -436,8 +436,10 @@ final class RecordingParser {
                     return e;
                 } catch (com.google.protobuf.InvalidProtocolBufferException ex) {
                     // Skip a corrupt message rather than wedging the tail.
+                    // Loop, don't recurse: a run of corrupt messages must
+                    // not grow the stack (an Error here kills the RC app).
                     headerSkipped = true;
-                    return next();
+                    continue;
                 }
             }
         }

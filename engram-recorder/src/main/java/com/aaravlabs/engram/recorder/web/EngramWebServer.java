@@ -34,7 +34,8 @@ import java.util.concurrent.atomic.AtomicInteger;
  * and one daemon thread blocked in {@code accept()} -- no polling, no parsed
  * recordings, no caches. Work happens per request: at most
  * {@value #MAX_WORKERS} connections at once, a recording is parsed on first
- * use and kept in a two-entry cache, and live streaming (see {@code /api/live})
+ * use (concurrent requests coalesce onto one parse) and kept in a small
+ * cache bounded by total events, and live streaming (see {@code /api/live})
  * tails the file being written only while a client is attached.
  *
  * <p>Enabled by default through {@code EngramSession} and opt-out via
@@ -55,10 +56,23 @@ public final class EngramWebServer {
      * Deliberately not 8080, which other robot tools commonly squat on.
      */
     public static final int DEFAULT_PORT = 36472;
-    static final int MAX_WORKERS = 4;
-    private static final int MAX_CACHED_RECORDINGS = 2;
+    // Enough for a browser's parallel series fetches to queue instead of
+    // being rejected; actual parsing is serialized separately (parseLock),
+    // so extra workers mostly wait, holding only a thread each.
+    static final int MAX_WORKERS = 32;
+    private static final int MAX_CACHED_RECORDINGS = 4;
+    // Total events held across the cache. A real match is ~300k events at
+    // Biobuzz's publish rates, so this bounds cached heap to roughly one
+    // big recording (plus small ones), not a season of them.
+    private static final int MAX_CACHED_EVENTS = 400_000;
     private static final int LIVE_BATCH_MAX_EVENTS = 5000;
     private static final long LIVE_POLL_MS = 100L;
+    // While a recording is being written its size/mtime change on every
+    // flush; treating that as a cache miss reparsed the whole file per
+    // request and saturated the RC. Serve a snapshot at most this old
+    // instead (live points arrive over SSE, not refreshed series calls).
+    // Non-final as a test seam.
+    static long liveCacheTtlMs = 5000L;
 
     private static EngramWebServer shared;
     private static String sharedKey;
@@ -71,6 +85,9 @@ public final class EngramWebServer {
     private final Set<Socket> openSockets = Collections.synchronizedSet(new HashSet<Socket>());
     private final Map<String, CacheEntry> cache =
             new LinkedHashMap<String, CacheEntry>(4, 0.75f, true);
+    // Serializes cache-miss parses so N parallel requests for a changed
+    // (e.g. live) file coalesce into one parse instead of N concurrent ones.
+    private final Object parseLock = new Object();
 
     private ServerSocket serverSocket;
     private Thread acceptThread;
@@ -81,10 +98,12 @@ public final class EngramWebServer {
     private static final class CacheEntry {
         final RecordingParser.Parsed parsed;
         final long stamp;
+        final long parsedAtMs;
 
-        CacheEntry(RecordingParser.Parsed parsed, long stamp) {
+        CacheEntry(RecordingParser.Parsed parsed, long stamp, long parsedAtMs) {
             this.parsed = parsed;
             this.stamp = stamp;
+            this.parsedAtMs = parsedAtMs;
         }
     }
 
@@ -262,6 +281,11 @@ public final class EngramWebServer {
                 public void run() {
                     try {
                         handle(client);
+                    } catch (Throwable t) {
+                        // On Android an uncaught exception on ANY thread
+                        // kills the whole app process mid-match. A web
+                        // request must never be able to do that.
+                        log.warn("engram web server worker failed: " + t);
                     } finally {
                         activeWorkers.decrementAndGet();
                         openSockets.remove(client);
@@ -270,7 +294,14 @@ public final class EngramWebServer {
                 }
             }, "engram-web-client");
             worker.setDaemon(true);
-            worker.start();
+            try {
+                worker.start();
+            } catch (Throwable t) {
+                activeWorkers.decrementAndGet();
+                openSockets.remove(client);
+                closeQuietly(client);
+                log.warn("engram web server could not start worker: " + t);
+            }
         }
     }
 
@@ -320,6 +351,10 @@ public final class EngramWebServer {
             if (running) {
                 log.warn("engram web server connection failed: " + e);
             }
+        } catch (Throwable t) {
+            // Last line of defense (see the worker wrapper): log and drop
+            // the connection; never propagate into the RC app process.
+            log.warn("engram web server request failed: " + t);
         }
     }
 
@@ -391,21 +426,59 @@ public final class EngramWebServer {
     private RecordingParser.Parsed parseCached(File file) throws IOException {
         long stamp = file.length() * 31L + file.lastModified();
         String key = file.getName();
+        RecordingParser.Parsed hit = cacheHit(key, stamp, file);
+        if (hit != null) {
+            return hit;
+        }
+        // Single-flight: concurrent cache misses (a browser fetching dozens
+        // of series at once) wait here and reuse the first one's parse.
+        synchronized (parseLock) {
+            hit = cacheHit(key, stamp, file);
+            if (hit != null) {
+                return hit;
+            }
+            RecordingParser.Parsed parsed = RecordingParser.parse(file);
+            long parsedStamp = file.length() * 31L + file.lastModified();
+            synchronized (cache) {
+                cache.put(key, new CacheEntry(parsed, parsedStamp, System.currentTimeMillis()));
+                evictCacheLocked();
+            }
+            return parsed;
+        }
+    }
+
+    private RecordingParser.Parsed cacheHit(String key, long stamp, File file) {
         synchronized (cache) {
             CacheEntry entry = cache.get(key);
-            if (entry != null && entry.stamp == stamp) {
+            if (entry == null) {
+                return null;
+            }
+            if (entry.stamp == stamp) {
                 return entry.parsed;
             }
-        }
-        RecordingParser.Parsed parsed = RecordingParser.parse(file);
-        synchronized (cache) {
-            cache.put(key, new CacheEntry(parsed, stamp));
-            while (cache.size() > MAX_CACHED_RECORDINGS) {
-                String eldest = cache.keySet().iterator().next();
-                cache.remove(eldest);
+            // A growing live file changes its stamp constantly; serve the
+            // recent snapshot rather than reparsing on every request.
+            if (isLive(file) && System.currentTimeMillis() - entry.parsedAtMs < liveCacheTtlMs) {
+                return entry.parsed;
             }
+            return null;
         }
-        return parsed;
+    }
+
+    private void evictCacheLocked() {
+        while (cache.size() > 1
+                && (cache.size() > MAX_CACHED_RECORDINGS || cachedEventCountLocked() > MAX_CACHED_EVENTS)) {
+            String eldest = cache.keySet().iterator().next();
+            cache.remove(eldest);
+        }
+    }
+
+    private int cachedEventCountLocked() {
+        int total = 0;
+        for (CacheEntry entry : cache.values()) {
+            total += entry.parsed.eventCount;
+        }
+        return total;
     }
 
     private String recordingsJson() {
@@ -807,6 +880,11 @@ public final class EngramWebServer {
                 + "Connection: keep-alive\r\n\r\n").getBytes(StandardCharsets.UTF_8));
         out.flush();
 
+        // Clients that already plotted a snapshot pass afterUs (rel_time_us
+        // of the newest plotted sample): history before it is scanned for
+        // topic declarations but not re-serialized/replayed, which at real
+        // publish rates is hundreds of thousands of events of JSON churn.
+        long afterUs = parseLongParam(params, "afterUs", -1L);
         RecordingParser.TailReader tail = new RecordingParser.TailReader(file);
         try {
             long lastPing = System.currentTimeMillis();
@@ -817,6 +895,9 @@ public final class EngramWebServer {
                 EngramProto.RecordingEvent e;
                 while (drained < LIVE_BATCH_MAX_EVENTS && (e = tail.next()) != null) {
                     drained++;
+                    if (e.getRelTimeUs() <= afterUs) {
+                        continue;
+                    }
                     if (batch == null) {
                         batch = new StringBuilder("{\"rec\":").append(q(file.getName()))
                                 .append(",\"events\":[");
@@ -850,6 +931,12 @@ public final class EngramWebServer {
             }
         } catch (InterruptedException e) {
             Thread.currentThread().interrupt();
+        } catch (Throwable t) {
+            // Same containment as the worker wrapper: a streaming failure
+            // drops this connection, never the robot app.
+            if (running) {
+                log.warn("engram web server live stream failed: " + t);
+            }
         } finally {
             tail.close();
         }

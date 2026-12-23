@@ -325,17 +325,46 @@ function applyLiveBatch(batch){
   }
 }
 
-function toggleLive(){
-  if(liveES){ stopLive(); return; }
-  const live = STATE.recordings.find(r=>r.live);
-  if(!live){ $("liveState").textContent="No live recording loaded — start an OpMode first."; return; }
-  stopLive();
-  // The stream replays from the start of the file; clear this recording's
-  // already-plotted points so history is not drawn twice.
-  for(const [k,s] of seriesData){
-    if(parseKey(k).recId===live.id && s.data){ s.data.points=[]; s.data.min=null; s.data.max=null; s.data.mean=null; }
+async function ensureLiveLoaded(){
+  // The page may have been opened before the OpMode started, in which case
+  // STATE holds no live recording: refresh the list, load the live file,
+  // and select the same topics the user already had selected.
+  const listRes=await fetch("/api/recordings");
+  ALL_RECS=(await listRes.json()).recordings||[];
+  const liveMeta=ALL_RECS.find(r=>r.live);
+  if(!liveMeta) return null;
+  const topicNames=[...selected].map(k=>parseKey(k).topic);
+  if(!chosenRecs.has(liveMeta.id)) chosenRecs.add(liveMeta.id);
+  await loadChosenState();
+  const live=recById(liveMeta.id);
+  if(!live) return null;
+  win={from:null,to:null};
+  selectDefault();
+  for(const tn of topicNames){
+    if(live.topics.some(t=>t.name===tn)) selected.add(seriesKey(live.id,tn));
   }
-  liveES = new EventSource("/api/live?rec="+encodeURIComponent(live.id));
+  buildRecPicker(); buildRecChips(); buildTopicTree(); buildAbout();
+  computeDomain();
+  await refreshSeries();
+  return live;
+}
+
+async function toggleLive(){
+  if(liveES){ stopLive(); return; }
+  let live = STATE.recordings.find(r=>r.live);
+  if(!live) live = await ensureLiveLoaded();
+  if(!live){ $("liveState").textContent="No live recording — start an OpMode first, then press Live again."; return; }
+  stopLive();
+  // Keep already-plotted points; ask the server only for events after the
+  // newest plotted sample (rel_time_us), so it needn't replay the file.
+  const sh=shiftOf(live);
+  let afterUs=0;
+  for(const [k,s] of seriesData){
+    if(parseKey(k).recId===live.id && s.data && s.data.points && s.data.points.length){
+      afterUs=Math.max(afterUs, s.data.points[s.data.points.length-1].t+sh);
+    }
+  }
+  liveES = new EventSource("/api/live?rec="+encodeURIComponent(live.id)+"&afterUs="+afterUs);
   $("liveBtn").textContent="■ Stop live";
   $("liveState").textContent="● streaming "+live.label+" …";
   liveES.onmessage=ev=>{ try{ applyLiveBatch(JSON.parse(ev.data)); }catch(e){} };
@@ -494,7 +523,12 @@ async function refreshSeries(){
     renderStats([]); return;
   }
   try{
-    const results=await Promise.all(list.map(fetchSeries));
+    // The robot serves few concurrent requests; fetch in small batches
+    // instead of firing one request per selected topic all at once.
+    const results=[];
+    for(let i=0;i<list.length;i+=4){
+      results.push(...await Promise.all(list.slice(i,i+4).map(fetchSeries)));
+    }
     seriesData=new Map(results.map(r=>[r.key,r]));
   }catch(e){
     $("charts").innerHTML=`<div class="empty">Failed to load series: ${escapeHtml(e.message)}</div>`;
