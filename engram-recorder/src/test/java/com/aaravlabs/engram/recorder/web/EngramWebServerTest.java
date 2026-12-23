@@ -346,24 +346,37 @@ class EngramWebServerTest {
         File file = new File(dir, "after.engram");
         Recorder recorder = Recorder.open(file, "After",
                 RecorderConfig.builder().withFlushIntervalMs(10).withMaxEventsPerFlush(1).build());
-        long base = System.nanoTime();
-        recorder.onPublish("drive/power", 1.5, base + 1_000_000L); // relTimeUs 1000
+        recorder.onPublish("drive/power", 1.5, 0L);
         recorder.flush();
 
         EngramWebServer server = startServer(dir);
         server.setLiveFile(file);
 
+        // Read back the first sample's actual rel_time_us rather than
+        // assuming one: the recorder's clock starts inside Recorder.open,
+        // whose duration varies (this test flaked on CI when it crossed
+        // the assumed 1500us boundary).
+        HttpResult series = httpGet(server.port(), "/api/series?rec=after.engram&topic=drive/power");
+        assertEquals(200, series.code);
+        int tPos = series.body.indexOf("\"t\":");
+        assertTrue(tPos >= 0, series.body);
+        int tEnd = tPos + 4;
+        while (tEnd < series.body.length() && Character.isDigit(series.body.charAt(tEnd))) {
+            tEnd++;
+        }
+        long firstUs = Long.parseLong(series.body.substring(tPos + 4, tEnd));
+
         StringBuilder seen = new StringBuilder();
         try (Socket socket = new Socket("127.0.0.1", server.port())) {
             socket.setSoTimeout(5000);
             OutputStream out = socket.getOutputStream();
-            out.write(("GET /api/live?rec=after.engram&afterUs=1500 HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
+            out.write(("GET /api/live?rec=after.engram&afterUs=" + firstUs + " HTTP/1.1\r\nHost: 127.0.0.1\r\n\r\n")
                     .getBytes(StandardCharsets.UTF_8));
             out.flush();
             BufferedReader reader = new BufferedReader(
                     new InputStreamReader(socket.getInputStream(), StandardCharsets.UTF_8));
 
-            recorder.onPublish("drive/power", 2.5, base + 2_000_000L); // relTimeUs 2000
+            recorder.onPublish("drive/power", 2.5, 0L);
             recorder.flush();
 
             readUntil(reader, seen, "\"v\":2.5");
