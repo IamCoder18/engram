@@ -4,21 +4,23 @@
 
 These are real, understood, and documented rather than hidden.
 
-### 1. `bulkRead` sensor publishes need an explicit wrapper on Synapse 0.4.0
+### 1. `bulkRead` sensor publishes need an explicit wrapper on Synapse < 0.4.1 — resolved
 
 `RecordingOrchestrator` cannot see publishes made by `bulkRead` callbacks,
 because Synapse binds `HardwareView` to the concrete orchestrator inside
 `SafeOpMode.init()`, before Engram runs, and `HardwareActions` is `final`.
 
-**Impact:** sensor data is missing from decorator-strategy recordings unless
-wrapped.
+**Impact:** on those builds, sensor data is missing from decorator-strategy
+recordings unless wrapped.
 
 **Workaround:** `hardware.bulkRead(50, engram.recording(reader))`. One line per
-call site; a no-op once Synapse exposes the publish-listener hook.
+call site; a no-op when the listener strategy is active.
 
-**Fix:** the ~25-line Synapse change in
-[SYNAPSE-INTEGRATION.md](SYNAPSE-INTEGRATION.md). Engram is already written to
-pick it up automatically.
+**Fix:** shipped in Synapse 0.4.1 as the `PublishListener` hook proposed in
+[SYNAPSE-INTEGRATION.md](SYNAPSE-INTEGRATION.md). Engram picks it up
+automatically via reflective attach, and `engram-recorder` now compiles
+against Synapse 0.5.1. The decorator path remains only for robots still
+running a pre-0.4.1 Synapse at runtime.
 
 ### 2. Up to 100 ms of tail events are lost on abnormal termination
 
@@ -93,7 +95,7 @@ engram.isSensorCaptureAutomatic();
 
 Partly answered from the file now: `engram inspect` reports whether a recording
 is complete, and `--expect-topic` catches the topics the decorator strategy
-cannot see on Synapse 0.4.0. What it still cannot report is *why* a topic is
+cannot see on Synapse < 0.4.1. What it still cannot report is *why* a topic is
 absent, because the file does not record what was meant to be published — see
 limitation 5.
 

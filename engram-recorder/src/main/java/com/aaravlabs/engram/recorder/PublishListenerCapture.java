@@ -10,13 +10,14 @@ import java.lang.reflect.Proxy;
 /**
  * Captures publishes through Synapse's {@code PublishListener} hook.
  *
- * <p>Synapse 0.4.0 does not expose that hook, so it is reached reflectively:
+ * <p>The hook has shipped in Synapse since 0.4.1, and {@code engram-recorder}
+ * compiles against a Synapse that has it. It is still reached reflectively:
  * the interface and the two registration methods are looked up on the live
- * orchestrator's class loader and a {@link Proxy} is created. Nothing here
- * references {@code PublishListener} at compile time, which is what lets a
- * single Engram build work against every Synapse version -- older ones fall
- * back to {@link DecoratorCapture}, newer ones get complete coverage
- * including {@code bulkRead} sensor publishes.
+ * orchestrator's class loader and a {@link Proxy} is created, and nothing here
+ * references {@code PublishListener} at compile time. That is what lets a
+ * single Engram build work against every Synapse version a team might run --
+ * older ones fall back to {@link DecoratorCapture}, newer ones get complete
+ * coverage including {@code bulkRead} sensor publishes.
  *
  * <p>Reflection failures are expected, not exceptional: every one of them
  * returns null from {@link #tryAttach} so the caller can fall back.

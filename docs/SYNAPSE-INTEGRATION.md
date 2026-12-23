@@ -8,7 +8,7 @@ shaped the whole design.
 
 | Problem | Severity | Resolution |
 |---------|----------|------------|
-| `bulkRead` sensor publishes bypass any orchestrator wrapper | Real gap | Worked around with `EngramSession#recording(BulkReader)`; a Synapse change would remove the need |
+| `bulkRead` sensor publishes bypass any orchestrator wrapper | Real gap on Synapse < 0.4.1 | Fixed in Synapse 0.4.1 by the `PublishListener` hook (see "The real fix" below), which `engram-recorder` now compiles against (0.5.1). The decorator strategy and `EngramSession#recording(BulkReader)` remain as the fallback for older Synapse builds at runtime |
 | `SafeOpMode.init()` is `final` | Blocking | Solved without touching Synapse, via a session handle |
 | FTC SDK is `.aar`-only and drags in AndroidX | Blocking | Solved by not depending on the SDK at all |
 | `hardware` facade is bound before any Engram code runs | Same as #1 | See below |
@@ -95,7 +95,15 @@ hardware.bulkRead(50, engram.recording(view -> {
 `EngramSessionTest` asserts both halves of this: a view over the original
 orchestrator is *not* recorded, and one from `recording(...)` *is*.
 
-### The real fix
+### The real fix (shipped in Synapse 0.4.1)
+
+Implemented in Synapse as proposed here — `PublishListener` plus
+`Orchestrator#addPublishListener`/`removePublishListener` as `default`
+methods, invoked at the top of `OrchestratorImpl.publish()`. The shipped
+version additionally iterates a stable snapshot of the listener list and
+rethrows only `OutOfMemoryError` from a listener; every other throwable is
+contained and logged. Engram needed no code change to pick it up, only the
+`synapseVersion` bump in `gradle.properties` (now 0.5.1).
 
 One choke point covers everything: `OrchestratorImpl.publish()`
 (OrchestratorImpl.java:201). A listener invoked there sees every publish,
@@ -183,10 +191,12 @@ Properties of that change:
 
 Cost: about 25 lines, no API breakage, no behaviour change when unused.
 
-**Engram is already written against this.** `PublishListenerCapture` resolves
+**Engram was already written against this.** `PublishListenerCapture` resolves
 the hook reflectively at attach time, so adding it to Synapse and bumping the
-version in `gradle.properties` switches the strategy with no Engram code change
-and no team code change.
+version in `gradle.properties` switched the strategy with no Engram code change
+and no team code change — which is exactly what happened for 0.4.1. The
+reflection stays: it is what lets one Engram build fall back to the decorator
+on a robot still running an older Synapse.
 
 ---
 
@@ -295,14 +305,17 @@ mode is a silent fallback rather than a crash.
 
 ## Version compatibility
 
-`engram-recorder` compiles against `com.aaravlabs:synapse:0.4.0` and uses only
+`engram-recorder` compiles against `com.aaravlabs:synapse:0.5.1` and uses only
 types present in it. `PublishListenerCapture` is reached entirely through
-reflection, so:
+reflection, so the same Engram build works on either side of the hook:
 
-| Synapse | Strategy | Coverage |
-|---------|----------|----------|
-| 0.4.0 (current) | decorator | OpMode hooks, nodes, gamepad. `bulkRead` needs `recording(...)`. |
-| any future version with the hook | listener | everything, automatically |
+| Synapse at runtime | Strategy | Coverage |
+|--------------------|----------|----------|
+| < 0.4.1 | decorator | OpMode hooks, nodes, gamepad. `bulkRead` needs `recording(...)`. |
+| >= 0.4.1 (hook shipped) | listener | everything, automatically — including `bulkRead` |
 
-`CaptureStrategies.isPublishListenerAvailable()` reports which case you are in at
-runtime, and `EngramSession#strategyName()` says which strategy was chosen.
+`CaptureStrategies.isPublishListenerAvailable()` reports whether the hook type
+is on the classpath at runtime, and `EngramSession#strategyName()` says which
+strategy was chosen. `EngramSession#isSensorCaptureAutomatic()` keys off the
+chosen strategy, so a forced decorator on a hook-capable Synapse still wraps
+`bulkRead` readers via `recording(...)` instead of silently losing them.

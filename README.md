@@ -25,9 +25,9 @@ experience leaves behind. This captures the trace of a run and plays it back.
 
 ## Status
 
-**0.1.0, working and tested.** 167 tests, including round trips that record
+**0.2.0, working and tested.** 169 tests, including round trips that record
 through a real Synapse orchestrator and read back through an independent test
-parser, and a stub `PublishListener` that makes the reflective attach path testable.
+parser, and a fake hook-capable orchestrator that makes the reflective attach path testable.
 Plus an opt-in 150-second soak that measures the "never blocks the publisher"
 and "never allocates unboundedly" claims rather than only arguing them.
 
@@ -49,8 +49,8 @@ Add to your TeamCode build:
 
 ```groovy
 dependencies {
-    implementation 'com.aaravlabs:synapse:0.4.0'
-    implementation 'com.aaravlabs:engram-recorder:0.1.0'
+    implementation 'com.aaravlabs:synapse:0.5.1'
+    implementation 'com.aaravlabs:engram-recorder:0.2.0'
 }
 ```
 
@@ -82,8 +82,9 @@ engram chart  MyTeleOp_2026-09-28_144523.engram --topic drive/power   # ASCII ch
 engram serve  MyAuto_2026-09-28_120000.engram MyTeleOp_2026-09-28_144523.engram  # web UI, http://127.0.0.1:8080/
 ```
 
-Full integration guide, including the `bulkRead` caveat that applies on Synapse
-0.4.0: **[docs/USAGE.md](docs/USAGE.md)**.
+Full integration guide, including how `bulkRead` sensor publishes are captured
+(automatically on Synapse 0.4.1+, wrapped on older builds):
+**[docs/USAGE.md](docs/USAGE.md)**.
 
 ## What you get
 
@@ -215,7 +216,7 @@ background thread once it has ended, so it is never on the publishing path.
 |-----|----------|
 | [docs/USAGE.md](docs/USAGE.md) | **Start here.** Integrating with an OpMode, reading recordings, custom value types |
 | [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) | Recording pipeline, capture strategies, buffering, replay internals |
-| [docs/SYNAPSE-INTEGRATION.md](docs/SYNAPSE-INTEGRATION.md) | The Synapse constraint that shapes the design, and the one gap the decorator has |
+| [docs/SYNAPSE-INTEGRATION.md](docs/SYNAPSE-INTEGRATION.md) | The Synapse constraints that shape the design, including the `bulkRead` gap the `PublishListener` hook closed |
 | [docs/PROTOBUF-SCHEMA.md](docs/PROTOBUF-SCHEMA.md) | Wire format and the reasoning behind each encoding choice |
 | [docs/OPEN-QUESTIONS.md](docs/OPEN-QUESTIONS.md) | Deferred decisions and known limitations |
 | [CHANGELOG.md](CHANGELOG.md) | Release history |
@@ -237,11 +238,11 @@ background thread once it has ended, so it is never on the publishing path.
   the partial data matters most. `inspect` says so in a `Capture` section and,
   under `--strict`, in the exit code.
 - **Gaps are documented, not hidden.** The `bulkRead` sensor-capture gap on
-  Synapse 0.4.0 is real; it is spelled out in
+  Synapse < 0.4.1 is real; it is spelled out in
   [docs/SYNAPSE-INTEGRATION.md](docs/SYNAPSE-INTEGRATION.md) along with the
-  one-line workaround and the Synapse change that would remove it. What the file
-  format *cannot* detect — a topic that was never captured at all — is stated
-  plainly rather than papered over.
+  one-line workaround, and the Synapse `PublishListener` hook that removed it
+  in 0.4.1. What the file format *cannot* detect — a topic that was never
+  captured at all — is stated plainly rather than papered over.
 - **Engram does not delete your data unless you say so.** Retention is opt-in,
   and even then it will not touch the recording being written.
 

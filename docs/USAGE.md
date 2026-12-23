@@ -5,7 +5,7 @@ How to record a run and read it back.
 ## Contents
 
 - [Recording a run](#recording-a-run)
-- [Sensor publishes on Synapse 0.4.0](#sensor-publishes-on-synapse-040)
+- [Sensor publishes and `bulkRead`](#sensor-publishes-and-bulkread)
 - [Where recordings go](#where-recordings-go)
 - [Keeping the directory under control](#keeping-the-directory-under-control)
 - [Custom value types](#custom-value-types)
@@ -25,8 +25,8 @@ Add Engram to your TeamCode build:
 
 ```groovy
 dependencies {
-    implementation 'com.aaravlabs:synapse:0.4.0'
-    implementation 'com.aaravlabs:engram-recorder:0.1.0'
+    implementation 'com.aaravlabs:synapse:0.5.1'
+    implementation 'com.aaravlabs:engram-recorder:0.2.0'
 }
 ```
 
@@ -102,19 +102,27 @@ encoding for. See [Custom value types](#custom-value-types).
 
 ---
 
-## Sensor publishes on Synapse 0.4.0
+## Sensor publishes and `bulkRead`
 
-**Read this before you conclude your recording is missing sensor data.**
+On Synapse 0.4.1 and later — including the 0.5.1 in the snippet above —
+sensor publishes need nothing special. Synapse ships a `PublishListener`
+hook inside `OrchestratorImpl.publish()`, Engram detects it automatically,
+and every publish is captured, including those made by `bulkRead` callbacks
+through the `HardwareView` Synapse binds in `SafeOpMode.init()` before Engram
+runs. Write your `bulkRead` the ordinary way:
 
-Synapse 0.4.0 does not expose a publish-listener hook, so Engram falls back to
+```java
+hardware.bulkRead(50, view -> {
+    view.publish("odom/pose", pose);
+    view.publish("motor/intake/amps", intake.getCurrent(CurrentUnit.AMPS));
+});
+```
+
+**On Synapse older than 0.4.1** there is no hook, so Engram falls back to
 wrapping the orchestrator. That wrapper sees every publish made *through the
 orchestrator* — OpMode hooks, your nodes, `GamepadAdaptor` — but it cannot see
-publishes made by `bulkRead` callbacks, because Synapse binds `HardwareView` to
-the real orchestrator inside `SafeOpMode.init()`, before Engram runs.
-
-Two ways to handle it:
-
-**Wrap the reader** (works today, one line per `bulkRead`):
+publishes made by `bulkRead` callbacks. Wrap the reader instead, one line per
+`bulkRead`:
 
 ```java
 hardware.bulkRead(50, engram.recording(view -> {
@@ -124,9 +132,9 @@ hardware.bulkRead(50, engram.recording(view -> {
 ```
 
 `engram.recording(...)` hands your callback a `HardwareView` bound to the
-recording orchestrator, so its publishes are captured. On a Synapse build that
-has the listener hook it returns your reader unchanged, so it is safe to leave
-in place permanently.
+recording orchestrator, so its publishes are captured. When the listener
+strategy is active it returns your reader unchanged, so wrapping is safe to
+leave in place permanently across a Synapse upgrade.
 
 **Or check at runtime** and branch:
 
@@ -138,10 +146,10 @@ if (engram.isSensorCaptureAutomatic()) {
 }
 ```
 
-Once Synapse ships `Orchestrator.addPublishListener`, Engram detects it
-automatically, the decorator is not used, and this whole section stops applying.
-Nothing in your code needs to change. The reasoning and the proposed Synapse
-change are in [SYNAPSE-INTEGRATION.md](SYNAPSE-INTEGRATION.md).
+`isSensorCaptureAutomatic()` reflects the strategy this session actually
+attached, so forcing the decorator on a hook-capable Synapse still reports
+`false` and still wraps. The reasoning behind the hook is in
+[SYNAPSE-INTEGRATION.md](SYNAPSE-INTEGRATION.md).
 
 ---
 

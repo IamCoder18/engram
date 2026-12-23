@@ -22,8 +22,8 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
 
 /**
  * Exercises session wiring against a real Synapse orchestrator, which is the
- * only way to be confident the decorator behaves correctly with respect to
- * topics, subscriptions, and the hardware facade.
+ * only way to be confident the capture strategies behave correctly with
+ * respect to topics, subscriptions, and the hardware facade.
  */
 class EngramSessionTest {
 
@@ -183,15 +183,62 @@ class EngramSessionTest {
 
     @Test
     void recordingReturnsTheReaderUnchangedWhenSensorCaptureIsAutomatic(@TempDir File dir) throws IOException {
+        // Auto-selection against a real Synapse (>= 0.4.1) attaches the
+        // publish-listener hook, so bulkRead publishes are already covered
+        // and wrapping must be a pass-through.
         EngramSession session = start(dir, "auto");
         try {
+            assertEquals("publish-listener", session.strategyName());
+            assertTrue(session.isSensorCaptureAutomatic());
             com.aaravlabs.synapse.ftc.BulkReader reader = view -> { };
-            if (session.isSensorCaptureAutomatic()) {
-                assertSame(reader, session.recording(reader));
-            } else {
-                assertNotSame(reader, session.recording(reader));
-            }
+            assertSame(reader, session.recording(reader));
         } finally {
+            session.close();
+        }
+    }
+
+    @Test
+    void recordingStillWrapsWhenTheDecoratorIsForcedOnAHookCapableSynapse(@TempDir File dir) throws IOException {
+        // The hook type is on the classpath, but nobody attached it: the
+        // decorator cannot see bulkRead publishes through the original
+        // HardwareView. isSensorCaptureAutomatic() must key off the attached
+        // strategy, not classpath presence, or recording() would silently
+        // return the reader unchanged and lose the sensor data.
+        EngramSession session = start(dir, "decorator");
+        try {
+            assertTrue(CaptureStrategies.isPublishListenerAvailable());
+            assertEquals("decorator", session.strategyName());
+            assertFalse(session.isSensorCaptureAutomatic());
+            com.aaravlabs.synapse.ftc.BulkReader reader = view -> { };
+            assertNotSame(reader, session.recording(reader));
+        } finally {
+            session.close();
+        }
+    }
+
+    @Test
+    void bulkReadPublishesAreRecordedWithoutWrappingUnderAutoSelection(@TempDir File dir) throws Exception {
+        // The case the PublishListener hook exists for: bulkRead callbacks
+        // publish through a HardwareView Synapse binds to the real
+        // orchestrator in SafeOpMode.init(), before Engram runs. No
+        // recording() wrap, no decorator -- the hook inside
+        // OrchestratorImpl.publish sees every one of those publishes.
+        EngramSession session = start(dir, "auto");
+        var handle = orchestrator.hardware().bulkRead(50, view -> view.publish("sensor/odom", 1.0));
+        try {
+            assertEquals("publish-listener", session.strategyName());
+            long deadline = System.nanoTime() + java.util.concurrent.TimeUnit.SECONDS.toNanos(10);
+            boolean recorded = false;
+            while (System.nanoTime() < deadline && !recorded) {
+                recorded = readAfterPartial(session).topic("sensor/odom").isPresent();
+                if (!recorded) {
+                    Thread.sleep(10);
+                }
+            }
+            assertTrue(recorded,
+                    "a bulkRead publish through the original HardwareView must be recorded");
+        } finally {
+            orchestrator.hardware().stopBulkRead(handle);
             session.close();
         }
     }
@@ -209,16 +256,16 @@ class EngramSessionTest {
     // ---- strategy selection ---------------------------------------------
 
     @Test
-    void aPlainOrchestratorStillFallsBackToTheDecorator(@TempDir File dir) throws IOException {
-        // The PublishListener interface is on the test classpath (see the stub
-        // in com.aaravlabs.synapse), but a stock Synapse 0.4.0 orchestrator has
-        // no addPublishListener method. Selection must key off the
-        // orchestrator's actual capability, not the mere presence of the
-        // interface, or a partially-updated classpath would record nothing.
+    void aPlainOrchestratorUsesThePublishListenerHook(@TempDir File dir) throws IOException {
+        // A stock Synapse >= 0.4.1 orchestrator exposes addPublishListener,
+        // so auto-selection must pick the hook and hand back the original
+        // orchestrator unwrapped. Selection keys off the orchestrator's
+        // actual capability (see the UnsupportedHookOrchestrator cases in
+        // PublishListenerCaptureTest for the refused-hook fallback).
         EngramSession session = start(dir, "auto");
         try {
-            assertEquals("decorator", session.strategyName());
-            assertNotSame(orchestrator, session.orchestrator());
+            assertEquals("publish-listener", session.strategyName());
+            assertSame(orchestrator, session.orchestrator());
         } finally {
             session.close();
         }
@@ -226,9 +273,17 @@ class EngramSessionTest {
 
     @Test
     void forcingAnUnavailableStrategyFailsLoudly(@TempDir File dir) {
-        assertThrows(IllegalStateException.class, () -> EngramSession.start(
-                "Op", new File(dir, "forced.engram"), orchestrator, RecorderConfig.defaults(),
-                "publish-listener"));
+        // Forcing publish-listener on an orchestrator that refuses the hook
+        // (an older Synapse build at runtime) must fail at attach time
+        // rather than silently record nothing.
+        UnsupportedHookOrchestrator noHook = new UnsupportedHookOrchestrator();
+        try {
+            assertThrows(IllegalStateException.class, () -> EngramSession.start(
+                    "Op", new File(dir, "forced.engram"), noHook, RecorderConfig.defaults(),
+                    "publish-listener"));
+        } finally {
+            noHook.close();
+        }
     }
 
     @Test

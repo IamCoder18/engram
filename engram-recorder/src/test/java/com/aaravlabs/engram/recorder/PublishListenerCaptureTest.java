@@ -27,10 +27,13 @@ import static org.junit.jupiter.api.Assertions.assertTrue;
  * Exercises the reflective attach path used against a Synapse build that
  * exposes {@code PublishListener}.
  *
- * <p>This is the strategy that will activate on the robot once Synapse ships
- * the hook, and it is reached entirely through {@code Class.forName} and
- * {@link Proxy} -- so without a stub interface it would never execute under
- * test. See {@code com.aaravlabs.synapse.PublishListener} in this source set.
+ * <p>This is the strategy that activates on the robot: Synapse has shipped
+ * the hook since 0.4.1 and this module compiles against a Synapse that has
+ * it, so the interface under test is the real one. The attach path is still
+ * reached entirely through {@code Class.forName} and {@link Proxy}, which is
+ * what keeps one Engram build working against older Synapse builds at
+ * runtime -- the {@link UnsupportedHookOrchestrator} cases below pin that
+ * fallback.
  */
 class PublishListenerCaptureTest {
 
@@ -58,9 +61,9 @@ class PublishListenerCaptureTest {
     // ---- availability ----------------------------------------------------
 
     @Test
-    void theStubInterfaceMakesTheHookDiscoverable() {
+    void theRealInterfaceMakesTheHookDiscoverable() {
         assertTrue(PublishListenerCapture.isAvailable(),
-                "the test stub interface should be found reflectively");
+                "the PublishListener shipped with Synapse should be found reflectively");
         assertTrue(CaptureStrategies.isPublishListenerAvailable());
     }
 
@@ -156,31 +159,32 @@ class PublishListenerCaptureTest {
     }
 
     @Test
-    void forcedListenerStrategyFailsClearlyWhenTheHookIsAbsent() {
-        // A real Synapse 0.4.0 orchestrator: the interface is on the classpath
-        // (the test stub) but the class has no addPublishListener method.
-        Orchestrator plain = Orchestrator.create("no-hook");
+    void forcedListenerStrategyFailsClearlyWhenTheHookIsRefused() {
+        // The interface is on the classpath (Synapse >= 0.4.1), but this
+        // orchestrator's addPublishListener throws -- the interface default,
+        // and the case a team on an older Synapse build hits at runtime.
+        UnsupportedHookOrchestrator noHook = new UnsupportedHookOrchestrator();
         try {
             IllegalStateException e = assertThrows(IllegalStateException.class,
-                    () -> CaptureStrategies.attach(plain, recorder, "publish-listener"));
+                    () -> CaptureStrategies.attach(noHook, recorder, "publish-listener"));
             assertTrue(e.getMessage().contains("PublishListener"), e.getMessage());
         } finally {
-            plain.close();
+            noHook.close();
         }
     }
 
     @Test
-    void autoSelectionFallsBackWhenTheInterfaceExistsButTheOrchestratorLacksTheHook() {
+    void autoSelectionFallsBackWhenTheInterfaceExistsButTheOrchestratorRefusesTheHook() {
         // The important robustness case: presence of the interface alone must
         // not be mistaken for a usable hook. Selection depends on the
-        // orchestrator actually having the method.
-        Orchestrator plain = Orchestrator.create("no-hook");
+        // orchestrator actually accepting a listener.
+        UnsupportedHookOrchestrator noHook = new UnsupportedHookOrchestrator();
         try {
-            CaptureStrategy strategy = CaptureStrategies.attach(plain, recorder, null);
+            CaptureStrategy strategy = CaptureStrategies.attach(noHook, recorder, null);
             assertEquals("decorator", strategy.name());
-            assertNotSame(plain, strategy.orchestrator());
+            assertNotSame(noHook, strategy.orchestrator());
         } finally {
-            plain.close();
+            noHook.close();
         }
     }
 

@@ -279,11 +279,16 @@ public final class EngramSession implements AutoCloseable {
      * Whether sensor publishes from {@code bulkRead} are captured without
      * wrapping the reader.
      *
-     * <p>False on Synapse builds without the {@code PublishListener} hook, in
-     * which case {@link #recording(BulkReader)} must be used.
+     * <p>True exactly when this session attached through the
+     * {@code PublishListener} hook. False when the decorator strategy is in
+     * effect -- a Synapse build without the hook, or the decorator forced --
+     * in which case {@link #recording(BulkReader)} must be used. Keying this
+     * off the attached strategy rather than the hook type merely being on the
+     * classpath matters: with the decorator forced, the hook exists but
+     * nobody is listening, so {@code recording(...)} must still wrap.
      */
     public boolean isSensorCaptureAutomatic() {
-        return PublishListenerCapture.isAvailable();
+        return "publish-listener".equals(strategy.name());
     }
 
     /**

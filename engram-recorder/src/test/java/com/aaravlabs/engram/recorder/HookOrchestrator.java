@@ -15,22 +15,20 @@ import java.util.concurrent.ScheduledFuture;
 import java.util.function.Consumer;
 
 /**
- * An orchestrator that also exposes Synapse's proposed publish-listener hook,
- * standing in for a future Synapse build.
+ * An orchestrator that exposes Synapse's publish-listener hook itself rather
+ * than delegating it, standing in for a hook-aware Synapse build.
  *
  * <p>This is a real class rather than a dynamic proxy on purpose.
  * {@code PublishListenerCapture} resolves the hook with
- * {@code target.getClass().getMethod("addPublishListener", PublishListener.class)},
- * and a {@link java.lang.reflect.Proxy} only exposes methods declared by the
- * interfaces it implements -- {@code Orchestrator} does not declare the hook --
- * so a proxied stand-in would silently fail the lookup and quietly exercise the
- * decorator path instead. Declaring the methods here reproduces production
- * resolution exactly.
+ * {@code target.getClass().getMethod("addPublishListener", PublishListener.class)}
+ * on the live orchestrator's class, so declaring the methods here reproduces
+ * production resolution exactly -- including against a {@link Proxy} listener,
+ * whose {@code equals} and {@code hashCode} the removal path depends on.
  *
- * <p>Every {@link Orchestrator} method delegates to a real instance, so the
- * capture strategy is attached to a genuinely functional bus.
+ * <p>Every other {@link Orchestrator} method delegates to a real instance, so
+ * the capture strategy is attached to a genuinely functional bus.
  */
-final class HookOrchestrator implements Orchestrator {
+class HookOrchestrator implements Orchestrator {
 
     private final Orchestrator delegate = Orchestrator.create("hook-orchestrator");
     final List<PublishListener> listeners = new CopyOnWriteArrayList<>();
@@ -40,14 +38,14 @@ final class HookOrchestrator implements Orchestrator {
 
     // ---- the hook under test --------------------------------------------
 
-    /** Not part of {@link Orchestrator} yet; present to prove the lookup works. */
+    @Override
     public void addPublishListener(PublishListener listener) {
         if (listener != null) {
             listeners.add(listener);
         }
     }
 
-    /** Not part of {@link Orchestrator} yet. */
+    @Override
     public void removePublishListener(PublishListener listener) {
         if (listener != null) {
             listeners.remove(listener);

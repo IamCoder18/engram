@@ -85,7 +85,8 @@ The reflection is the point, not an accident. Nothing in Engram references
 versions on both sides of that hook existing, and switches automatically when
 Synapse gains it.
 
-**`DecoratorCapture`** — the fallback for Synapse 0.4.0. `RecordingOrchestrator`
+**`DecoratorCapture`** — the fallback for Synapse builds without the hook
+(pre-0.4.1), or when the decorator is forced. `RecordingOrchestrator`
 implements `Orchestrator`, records in `publish`, and delegates everything else.
 It has one real gap, documented in
 [SYNAPSE-INTEGRATION.md](SYNAPSE-INTEGRATION.md) and worked around by

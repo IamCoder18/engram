@@ -5,6 +5,13 @@
 > (`go install github.com/IamCoder18/engram/engram-cli/cmd/engram@latest`).
 > The rest of this file is the historical 0.1.0 snapshot as of the date below.
 
+> **Later update:** Synapse PR #27 (`PublishListener`) has since merged and
+> shipped in Synapse 0.4.1. Engram now compiles against Synapse 0.5.1
+> (`synapseVersion` in `gradle.properties`), so the listener strategy is the
+> default and the `bulkRead` gap documented below is closed on current
+> Synapse; the decorator remains only as the runtime fallback for
+> pre-0.4.1 builds.
+
 **Date:** 2026-09-30
 **Repos:** `IamCoder18/engram` (published) · `IamCoder18/synapse` PR #27 (open, **not ready to merge**)
 

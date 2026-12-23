@@ -7,6 +7,8 @@ and this project follows [Semantic Versioning](https://semver.org/spec/v2.0.0.ht
 
 ## [Unreleased]
 
+## [0.2.0] — 2026-12-23
+
 ### Added
 
 **Match-length soak test.** `MatchLengthSoakTest` drives a 150-second run at
@@ -53,6 +55,19 @@ with CSV export, and PNG export.
 
 ### Changed
 
+- **Recorder now compiles against Synapse 0.5.1 and uses its `PublishListener`
+  hook by default.** Synapse shipped the hook in 0.4.1, closing the
+  `bulkRead` sensor-capture gap: publishes through the `HardwareView` Synapse
+  binds in `SafeOpMode.init()` are now recorded with no `engram.recording(...)`
+  wrap. The reflective attach is unchanged, so a robot still running a
+  pre-0.4.1 Synapse falls back to the decorator strategy automatically.
+  `EngramSession#isSensorCaptureAutomatic()` now keys off the strategy the
+  session actually attached, so forcing the decorator on a hook-capable
+  Synapse still wraps `bulkRead` readers instead of silently losing them.
+  The test-only stub `PublishListener` interface is gone — tests compile
+  against the real Synapse type — and an end-to-end test records a real
+  `bulkRead` publish with no wrapping.
+
 - `TopicInfo` gained `isDeclared()`, distinguishing a topic whose declaration the
   file carried from one the reader synthesised out of a publish.
 - `inspect` prints a `Capture` block before the topic table. The pre-existing
@@ -95,7 +110,7 @@ with CSV export, and PNG export.
 
 ### Test coverage
 
-- 167 tests, 0 skipped, plus the opt-in soak. (The removed Java replay module
+- 169 tests, 0 skipped, plus the opt-in soak. (The removed Java replay module
   took its CLI/reader tests with it; the Go CLI was verified against the Java
   CLI's output directly instead — see Removed.)
 
@@ -185,5 +200,6 @@ protobuf file and reads it back on a desktop for timing analysis.
 - The `bulkRead` gap is real and documented rather than hidden. See
   [docs/SYNAPSE-INTEGRATION.md](docs/SYNAPSE-INTEGRATION.md).
 
-[Unreleased]: https://github.com/IamCoder18/engram/compare/v0.1.0...HEAD
+[Unreleased]: https://github.com/IamCoder18/engram/compare/v0.2.0...HEAD
+[0.2.0]: https://github.com/IamCoder18/engram/compare/v0.1.0...v0.2.0
 [0.1.0]: https://github.com/IamCoder18/engram/releases/tag/v0.1.0
